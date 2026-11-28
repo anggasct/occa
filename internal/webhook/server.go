@@ -183,6 +183,8 @@ type Server struct {
 	reconcileMu           sync.Mutex
 	reconcileLast         map[string]time.Time
 	reconcileRunning      atomic.Bool
+	workspaceSweepRunning atomic.Bool
+	workspaceKeepTTL      time.Duration
 	retryAfter            time.Duration
 	retentionAge          time.Duration
 	retentionKeep         int
@@ -414,6 +416,7 @@ func (s *Server) priorityOverflow() int {
 
 func (s *Server) SetWorkspaceResolver(r WorkspaceResolver) {
 	s.workspaceResolver = r
+	s.bindWorkspace()
 }
 
 func (s *Server) SetPRHeadResolver(r PRHeadResolver) {
@@ -525,6 +528,7 @@ func (s *Server) SetStageRepo(r store.StageRepo) {
 		return
 	}
 	s.stages = newStageRecorder(r)
+	s.bindWorkspace()
 }
 
 func (s *Server) SetWebhookReplayRepo(r store.WebhookReplayRepo) {
@@ -778,13 +782,6 @@ func (s *Server) pruneIfDue() {
 	if pruned > 0 {
 		slog.Info("webhook: pruned old deliveries", "pruned", pruned)
 	}
-	if reaper, ok := s.workspaceResolver.(interface {
-		ReapExpiredWorkspaces(ctx context.Context) int
-	}); ok {
-		if reaped := reaper.ReapExpiredWorkspaces(context.Background()); reaped > 0 {
-			slog.Info("webhook: reaped expired isolated workspaces", "reaped", reaped)
-		}
-	}
 }
 
 // repairPRQueueInvariants repairs phantom active rows left behind by a
@@ -810,6 +807,7 @@ func (s *Server) Start(ctx context.Context) error {
 	slog.Info("webhook: " + s.RecoverPRQueue())
 	s.stages.recoverInterrupted(ctx)
 	s.repairPRQueueInvariants(ctx, "")
+	s.bindWorkspace()
 
 	mux := http.NewServeMux()
 	if s.dispatchEnabled {
@@ -1714,6 +1712,9 @@ func (d *dispatcher) handle(item dispatchItem) {
 			held = false
 			s.releaseEvent()
 			s.pruneIfDue()
+			if execErr == nil && lease != nil && lease.Mode == config.WorkspaceModeIsolated {
+				s.sweepWorkspacesAfterRun()
+			}
 			if errors.Is(execErr, errRetryScheduled) && item.prKey != "" {
 				switch d.sleepForRetry(item.prKey, s.shutdownCtx) {
 				case wakeFire:
@@ -1851,14 +1852,12 @@ func (s *Server) resolveWorkspace(item dispatchItem) (*WorkspaceLease, error) {
 		return nil, fmt.Errorf("%w: workspace resolver unavailable", ErrWorkspaceUnavailable)
 	}
 	mode := ep.Workspace.Mode
-	var ttl time.Duration
+	revisionKeyed := false
 	if laneKnown {
 		if !ep.WorkspaceModeSet {
 			mode = policy.Mode
 		}
-		if mode == config.WorkspaceModeIsolated && policy.RevisionKeyed {
-			ttl = policy.IsolatedTTL
-		}
+		revisionKeyed = mode == config.WorkspaceModeIsolated && policy.RevisionKeyed
 	}
 	if strings.TrimSpace(mode) == "" {
 		return nil, fmt.Errorf("%w: workspace mode is not configured for lane %q", ErrWorkspaceUnavailable, ep.Workflow)
@@ -1878,7 +1877,7 @@ func (s *Server) resolveWorkspace(item dispatchItem) (*WorkspaceLease, error) {
 		Lane:            ep.Workflow,
 		PRNumber:        prNumber,
 		BindingWorktree: bindingWorktree,
-		TTL:             ttl,
+		RevisionKeyed:   revisionKeyed,
 	}
 	lease, err := s.workspaceResolver.ResolveWorkspace(context.Background(), req)
 	if err != nil {
@@ -1956,7 +1955,7 @@ func (s *Server) failWorkspace(item dispatchItem, receipt *store.WebhookDelivery
 		summary = clipRunes(combined, maxErrorSummaryRunes)
 	}
 	s.failDelivery(item.ep, receipt.ID, item.deliveryID, item.eventType, envelope, summary, workCtx)
-	if item.prKey != "" && (errors.Is(err, ErrWorkspaceDirty) || errors.Is(err, ErrWorktreeConflict)) {
+	if item.prKey != "" && (errors.Is(err, ErrWorkspaceDirty) || errors.Is(err, ErrWorktreeConflict) || errors.Is(err, ErrWorkspaceDiskFloor)) {
 		s.handOffUnusableWorkspace(item, err)
 	}
 	threadID := workCtx.ThreadID

@@ -18,6 +18,7 @@ const (
 	appRestartedDetail   = "app restarted"
 	abandonedDetail      = "abandoned"
 	stageTriggerPrefix   = "delivery:"
+	diskFloorMark        = "disk below floor"
 	// One write per run per second: a write per streamed token would flood
 	// the single-writer store.
 	stageHeartbeatEvery = time.Second
@@ -107,6 +108,8 @@ func blockerCodeFor(reason string) (store.BlockerCode, bool) {
 		return store.BlockerAuthDenied, true
 	case strings.Contains(reason, " could not get its worktree"):
 		return store.BlockerWorkspaceDirty, true
+	case strings.Contains(reason, diskFloorMark):
+		return store.BlockerQuotaExceeded, true
 	case strings.HasPrefix(reason, "live PR state unresolvable"):
 		return store.BlockerGitHubUnreachable, true
 	case strings.HasPrefix(reason, "auto-fix storm cap"):

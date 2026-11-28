@@ -100,7 +100,7 @@ func newDispatchFixture(t *testing.T, dirty int) *dispatchFixture {
 		Workspace:  config.EndpointWorkspace{Type: config.WorkspaceTypeGit, Path: f.root, Mode: config.WorkspaceModeIsolated},
 	}
 	srv, _, st := newTestServerFull(t, []config.EndpointConfig{ep})
-	srv.SetWorkspaceResolver(NewWorkspaceManager())
+	srv.SetWorkspaceResolver(NewWorkspaceManager(WorkspacePolicy{}))
 	srv.SetGHRunner(f.gh)
 	srv.SetPRQueueRepo(st.PRQueueRepo())
 	srv.SetNotifier(func(_ context.Context, _, _ string, text string) error {
@@ -364,7 +364,7 @@ func TestDispatchPR_AC06_SelfCommittedArtifactCompletes(t *testing.T) {
 
 func TestDispatchPR_AC07_FixLaneDoesNotOpenPR(t *testing.T) {
 	f := newDispatchFixture(t, 1)
-	lease, err := NewWorkspaceManager().DispatchLease(context.Background(), f.root, f.branch, f.wt)
+	lease, err := NewWorkspaceManager(WorkspacePolicy{}).DispatchLease(context.Background(), f.root, f.branch, f.wt)
 	if err != nil {
 		t.Fatalf("DispatchLease: %v", err)
 	}

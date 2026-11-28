@@ -422,9 +422,15 @@ func (s *Server) handOffWorkspace(ep config.EndpointConfig, prKey string, row *s
 	}
 	reason := kind + " could not get its worktree — operator action required"
 	why := "workspace not usable"
+	if errors.Is(werr, ErrWorkspaceDiskFloor) {
+		reason = kind + " could not create its workspace — disk below floor — operator action required"
+		why = "disk below floor"
+	}
 	if detail != "" {
 		reason += ": " + detail
-		why = detail
+		if why == "workspace not usable" {
+			why = detail
+		}
 	}
 	if !s.escalateBlockAt(ep, prKey, row, reason, kind+" run could not start", why, WorkspacePathOf(werr)) {
 		return

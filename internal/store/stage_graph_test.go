@@ -53,7 +53,7 @@ func TestStageGraphMigrationFreshAndReopen(t *testing.T) {
 	s := open()
 	assertVersion(t, s, SchemaVersion)
 	for _, name := range []string{"work_item", "stage_run", "stage_input", "action_request",
-		"idx_stage_run_item", "idx_stage_run_open", "idx_stage_input_open", "idx_action_request_item"} {
+		"idx_stage_run_item", "idx_stage_run_open", "idx_stage_input_open", "idx_action_request_item", "idx_stage_run_workspace"} {
 		var n int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("schema object %s: count %d, %v", name, n, err)
@@ -72,6 +72,76 @@ func TestStageGraphMigrationFreshAndReopen(t *testing.T) {
 	runs, err := s.StageRepo().ListRuns(context.Background(), stageTestItem)
 	if err != nil || len(runs) != 1 || runs[0].ID != runID {
 		t.Fatalf("runs after re-migration = %+v, %v", runs, err)
+	}
+}
+
+func TestBlockedRunsWithoutAnEndTimeAreBackfilled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	open := func() *SQLiteStore {
+		s, err := OpenWithRetention(path, "", UsageRetention{Retention: time.Hour, MaxRows: 10}, time.Hour)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		return s
+	}
+	s := open()
+	seedStageItem(t, s.StageRepo())
+	now := time.Now().Unix()
+	heartbeaten, err := s.db.Exec(`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, started_at, last_heartbeat_at, created_at)
+		VALUES (?, 'review', 1, 'blocked', 'timeout', 'app restarted', ?, ?, ?)`, stageTestItem, now-100, now-50, now-120)
+	if err != nil {
+		t.Fatalf("insert heartbeaten block: %v", err)
+	}
+	heartbeatenID, _ := heartbeaten.LastInsertId()
+	neverStarted, err := s.db.Exec(`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, created_at)
+		VALUES (?, 'fix', 1, 'blocked', 'workspace_dirty', 'dirty', ?)`, stageTestItem, now-120)
+	if err != nil {
+		t.Fatalf("insert never-started block: %v", err)
+	}
+	neverStartedID, _ := neverStarted.LastInsertId()
+	if _, err := s.db.Exec("PRAGMA user_version=28"); err != nil {
+		t.Fatalf("rewind version: %v", err)
+	}
+	_ = s.Close()
+
+	s = open()
+	defer func() { _ = s.Close() }()
+	for id, want := range map[int64]int64{heartbeatenID: now - 50, neverStartedID: now - 120} {
+		var ended int64
+		if err := s.db.QueryRow(`SELECT ended_at FROM stage_run WHERE id = ?`, id).Scan(&ended); err != nil || ended != want {
+			t.Fatalf("run %d ended_at = %d, %v; want %d", id, ended, err, want)
+		}
+	}
+}
+
+func TestStageRunsByWorkspace(t *testing.T) {
+	s := tempStore(t)
+	ctx := context.Background()
+	repo := s.StageRepo()
+	seedStageItem(t, repo)
+	const neighbour = "acme/widget#8"
+	if err := repo.UpsertWorkItem(ctx, WorkItem{ID: neighbour, Repo: "acme/widget", Number: 8}); err != nil {
+		t.Fatalf("UpsertWorkItem: %v", err)
+	}
+	start := func(item, path string) int64 {
+		t.Helper()
+		id, err := repo.StartRun(ctx, StageRunStart{WorkItemID: item, Stage: StageReview, WorkspacePath: path})
+		if err != nil {
+			t.Fatalf("StartRun: %v", err)
+		}
+		return id
+	}
+	shared := "/repos/widget/.occa-workspaces/review-abc1234567-1a2b3c4d5e"
+	first := start(stageTestItem, shared)
+	second := start(neighbour, shared)
+	start(stageTestItem, "/repos/widget/.worktree/feat-x")
+
+	runs, err := repo.ListRunsByWorkspace(ctx, shared)
+	if err != nil || len(runs) != 2 || runs[0].ID != first || runs[1].ID != second {
+		t.Fatalf("ListRunsByWorkspace(%s) = %+v, %v; want runs %d and %d in id order", shared, runs, err, first, second)
+	}
+	if runs, err := repo.ListRunsByWorkspace(ctx, "/repos/widget/.occa-workspaces/review-none"); err != nil || len(runs) != 0 {
+		t.Fatalf("ListRunsByWorkspace(unknown) = %+v, %v; want none", runs, err)
 	}
 }
 

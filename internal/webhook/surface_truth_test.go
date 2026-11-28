@@ -346,7 +346,7 @@ func TestNoisyLinesStayBelowInfo(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	m.logBindingMismatch(WorkspaceRequest{Lane: "fix", BindingWorktree: "/a"}, &WorkspaceLease{Path: "/b"})
 
 	if strings.Contains(out.String(), "workspace binding mismatch") {

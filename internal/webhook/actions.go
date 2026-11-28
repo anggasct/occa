@@ -858,21 +858,22 @@ func (s *Server) GetWorkItemDetail(ctx context.Context, id string) (*WorkItemDet
 	}
 	for _, r := range v.runs {
 		detail.Stages = append(detail.Stages, StageRunView{
-			ID:               r.ID,
-			Stage:            string(r.Stage),
-			Attempt:          r.Attempt,
-			State:            string(r.State),
-			StartedAt:        r.StartedAt,
-			EndedAt:          r.EndedAt,
-			LastHeartbeatAt:  r.LastHeartbeatAt,
-			ArtifactRef:      r.ArtifactRef,
-			GateResult:       r.GateResult,
-			WorkspacePath:    r.WorkspacePath,
-			BlockerCode:      string(r.BlockerCode),
-			BlockerDetail:    r.BlockerDetail,
-			AutoRetryUsed:    r.AutoRetryUsed,
-			ManualRetryCount: r.ManualRetryCount,
-			TriggeredBy:      r.TriggeredBy,
+			ID:                 r.ID,
+			Stage:              string(r.Stage),
+			Attempt:            r.Attempt,
+			State:              string(r.State),
+			StartedAt:          r.StartedAt,
+			EndedAt:            r.EndedAt,
+			LastHeartbeatAt:    r.LastHeartbeatAt,
+			ArtifactRef:        r.ArtifactRef,
+			GateResult:         r.GateResult,
+			WorkspacePath:      r.WorkspacePath,
+			WorkspaceKeptUntil: s.workspaceKeptUntil(r),
+			BlockerCode:        string(r.BlockerCode),
+			BlockerDetail:      r.BlockerDetail,
+			AutoRetryUsed:      r.AutoRetryUsed,
+			ManualRetryCount:   r.ManualRetryCount,
+			TriggeredBy:        r.TriggeredBy,
 		})
 	}
 	if v.latest != nil {

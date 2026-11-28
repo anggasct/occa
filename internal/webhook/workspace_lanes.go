@@ -2,17 +2,13 @@ package webhook
 
 import (
 	"strings"
-	"time"
 
 	"github.com/anggasct/occa/internal/config"
 )
 
-const reviewWorkspaceTTL = 2 * time.Hour
-
 type laneWorkspacePolicy struct {
 	Type          string
 	Mode          string
-	IsolatedTTL   time.Duration
 	RevisionKeyed bool
 }
 
@@ -20,7 +16,6 @@ var laneWorkspacePolicies = map[string]laneWorkspacePolicy{
 	"review": {
 		Type:          config.WorkspaceTypeGit,
 		Mode:          config.WorkspaceModeIsolated,
-		IsolatedTTL:   reviewWorkspaceTTL,
 		RevisionKeyed: true,
 	},
 	"fix": {

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	schemaVersion    = 28
+	schemaVersion    = 29
 	SchemaVersion    = schemaVersion
 	busyTimeoutMilli = 5000
 )
@@ -57,6 +57,7 @@ var migrations = []func(s *SQLiteStore, tx *sql.Tx) error{
 	addStageGraph,
 	addStageInputPayload,
 	addActionResultColumns,
+	addStageRunWorkspaceIndex,
 }
 
 func addPRQueueAutoFix(_ *SQLiteStore, tx *sql.Tx) error {

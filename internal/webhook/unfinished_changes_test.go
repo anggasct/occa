@@ -65,7 +65,7 @@ func gitOutput(t *testing.T, dir string, args ...string) string {
 func TestUnfinishedChangesSavedToRefOnRelease(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main"}, config.WorkspaceModeMutable)
 	req.Path = root
 	req.DeliveryID = "del-aborted"
@@ -111,7 +111,7 @@ func TestUnfinishedChangesSavedToRefOnRelease(t *testing.T) {
 func TestUnfinishedChangesPreexistingDirtStaysProtected(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main"}, config.WorkspaceModeMutable)
 	req.Path = root
 	lease, err := m.ResolveWorkspace(context.Background(), req)
@@ -140,7 +140,7 @@ func TestUnfinishedChangesPreexistingDirtStaysProtected(t *testing.T) {
 
 func TestUnfinishedChangesCleanTreeIsUntouched(t *testing.T) {
 	runner := &recordingGitRunner{}
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	m.runner = runner
 	lease := &WorkspaceLease{manager: m, Path: "/tmp/wt", Mode: config.WorkspaceModeMutable, Holder: "del-1", grantedClean: true}
 
@@ -154,7 +154,7 @@ func TestUnfinishedChangesCleanTreeIsUntouched(t *testing.T) {
 
 func TestUnfinishedChangesIsolatedLeaseIsUntouched(t *testing.T) {
 	runner := &recordingGitRunner{status: " M README.md\n"}
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	m.runner = runner
 	lease := &WorkspaceLease{manager: m, Path: "/tmp/wt", Mode: config.WorkspaceModeIsolated, Holder: "del-1"}
 
@@ -168,7 +168,7 @@ func TestUnfinishedChangesIsolatedLeaseIsUntouched(t *testing.T) {
 
 func TestUnfinishedChangesDispatchLeaseIsUntouched(t *testing.T) {
 	runner := &recordingGitRunner{status: " M README.md\n"}
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	m.runner = runner
 	lease := &WorkspaceLease{manager: m, Path: "/tmp/wt", Mode: config.WorkspaceModeMutable, Branch: "feat/x"}
 
@@ -182,7 +182,7 @@ func TestUnfinishedChangesDispatchLeaseIsUntouched(t *testing.T) {
 
 func TestUnfinishedChangesSaveFailureStillReleasesLease(t *testing.T) {
 	runner := &recordingGitRunner{status: " M README.md\n", failOn: "update-ref"}
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	m.runner = runner
 	m.leases.Store("/tmp/wt", &workspaceLeaseEntry{Holder: "del-1"})
 	lease := &WorkspaceLease{manager: m, Path: "/tmp/wt", Mode: config.WorkspaceModeMutable, Holder: "del-1", grantedClean: true}
@@ -201,7 +201,7 @@ func TestUnfinishedChangesSaveFailureStillReleasesLease(t *testing.T) {
 
 func TestUnfinishedChangesReleaseTwiceSavesOnce(t *testing.T) {
 	runner := &recordingGitRunner{status: " M README.md\n"}
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	m.runner = runner
 	lease := &WorkspaceLease{manager: m, Path: "/tmp/wt", Mode: config.WorkspaceModeMutable, Holder: "del/1 x", grantedClean: true}
 

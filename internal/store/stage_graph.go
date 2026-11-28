@@ -149,6 +149,7 @@ type StageRepo interface {
 	ListRuns(ctx context.Context, workItemID string) ([]StageRun, error)
 	ListRunning(ctx context.Context) ([]StageRun, error)
 	LatestRun(ctx context.Context, workItemID string) (*StageRun, error)
+	ListRunsByWorkspace(ctx context.Context, workspacePath string) ([]StageRun, error)
 	StartBlockedRun(ctx context.Context, block StageRunBlock) (int64, error)
 	LatestBlockedRun(ctx context.Context, workItemID string) (*StageRun, error)
 	AttachInput(ctx context.Context, fallback StageRunBlock, in StageInput) (StageInput, bool, error)
@@ -340,8 +341,8 @@ func (r *sqliteStageRepo) Heartbeat(ctx context.Context, runID int64, at time.Ti
 }
 
 func (r *sqliteStageRepo) MarkBlocked(ctx context.Context, runID int64, code BlockerCode, detail string) error {
-	return r.updateRunning(ctx, "block", runID, `state = ?, blocker_code = ?, blocker_detail = ?`,
-		string(StageStateBlocked), string(code), detail)
+	return r.updateRunning(ctx, "block", runID, `state = ?, blocker_code = ?, blocker_detail = ?, ended_at = ?`,
+		string(StageStateBlocked), string(code), detail, time.Now().Unix())
 }
 
 func (r *sqliteStageRepo) updateRunning(ctx context.Context, op string, runID int64, set string, setArgs ...any) error {
@@ -429,8 +430,6 @@ func (r *sqliteStageRepo) ListRuns(ctx context.Context, workItemID string) ([]St
 	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE work_item_id = ? ORDER BY id`, workItemID)
 }
 
-// LatestRun returns the newest stage run of a work item, whatever its
-// stage: the row a PR surface is projected from. ErrNotFound without one.
 func (r *sqliteStageRepo) LatestRun(ctx context.Context, workItemID string) (*StageRun, error) {
 	runs, err := r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE work_item_id = ? ORDER BY id DESC LIMIT 1`, workItemID)
 	if err != nil {
@@ -444,6 +443,27 @@ func (r *sqliteStageRepo) LatestRun(ctx context.Context, workItemID string) (*St
 
 func (r *sqliteStageRepo) ListRunning(ctx context.Context) ([]StageRun, error) {
 	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE state = ? ORDER BY id`, string(StageStateRunning))
+}
+
+func (r *sqliteStageRepo) ListRunsByWorkspace(ctx context.Context, workspacePath string) ([]StageRun, error) {
+	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE workspace_path = ? ORDER BY id`, workspacePath)
+}
+
+func addStageRunWorkspaceIndex(_ *SQLiteStore, tx *sql.Tx) error {
+	statements := []string{
+		`CREATE INDEX IF NOT EXISTS idx_stage_run_workspace ON stage_run (workspace_path);`,
+		`UPDATE stage_run SET ended_at = CASE
+			WHEN last_heartbeat_at > 0 THEN last_heartbeat_at
+			WHEN started_at > 0 THEN started_at
+			ELSE created_at END
+		 WHERE state = 'blocked' AND ended_at = 0;`,
+	}
+	for _, ddl := range statements {
+		if _, err := tx.Exec(ddl); err != nil {
+			return fmt.Errorf("store: migrate stage run workspace index: %w", err)
+		}
+	}
+	return nil
 }
 
 func (r *sqliteStageRepo) listRuns(ctx context.Context, query string, args ...any) ([]StageRun, error) {

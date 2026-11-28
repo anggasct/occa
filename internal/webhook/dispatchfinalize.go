@@ -492,7 +492,7 @@ func (s *Server) dispatchWorkspaceManager() *WorkspaceManager {
 	if m, ok := s.workspaceResolver.(*WorkspaceManager); ok && m != nil {
 		return m
 	}
-	return NewWorkspaceManager()
+	return NewWorkspaceManager(WorkspacePolicy{})
 }
 
 func (s *Server) dispatchBaseBranch(ctx context.Context, manager *WorkspaceManager, dir string) string {

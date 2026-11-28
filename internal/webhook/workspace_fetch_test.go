@@ -118,15 +118,15 @@ func workspaceFetchRequest(t *testing.T) (WorkspaceRequest, string) {
 			Branch:       "feat/x",
 			HeadRevision: workspaceFetchHead,
 		},
-		DeliveryID: "delivery-fetch",
-		Lane:       "review",
-		PRNumber:   "42",
-		TTL:        time.Hour,
+		DeliveryID:    "delivery-fetch",
+		Lane:          "review",
+		PRNumber:      "42",
+		RevisionKeyed: true,
 	}, root
 }
 
 func newWorkspaceFetchManager(fake *workspaceGitFake) *WorkspaceManager {
-	manager := NewWorkspaceManagerWithTTL(time.Hour)
+	manager := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	manager.runner = fake
 	fake.remote = "https://github.com/testowner/myrepo.git"
 	return manager
