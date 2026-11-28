@@ -26,8 +26,6 @@ var (
 	ErrWorkspaceDirty       = errors.New("workspace dirty")
 )
 
-// WorkspacePathError carries the worktree a workspace error is about, so the
-// block it raises records the path instead of only quoting it in the reason.
 type WorkspacePathError struct {
 	Path string
 	Err  error
@@ -37,7 +35,6 @@ func (e *WorkspacePathError) Error() string { return e.Err.Error() }
 
 func (e *WorkspacePathError) Unwrap() error { return e.Err }
 
-// WorkspacePathOf returns the worktree a workspace error is about, or "".
 func WorkspacePathOf(err error) string {
 	var pathErr *WorkspacePathError
 	if errors.As(err, &pathErr) {
@@ -129,11 +126,9 @@ func (l *WorkspaceLease) Release(ctx context.Context) error {
 	return saveErr
 }
 
-// saveUnfinishedChanges moves the edits a run left behind onto a private ref
-// and cleans the tree. It runs only for leases granted on a clean tree, so any
-// tracked change present at release was made under this lease. The shared
-// stash is avoided on purpose: it is visible to, and poppable from, every
-// worktree of the repository.
+// Only a lease granted on a clean tree gets here, so any tracked change was
+// made under it. The shared stash is avoided on purpose: it is visible to, and
+// poppable from, every worktree of the repository.
 func (m *WorkspaceManager) saveUnfinishedChanges(ctx context.Context, l *WorkspaceLease) error {
 	dirty, err := m.isWorktreeDirty(ctx, l.Path)
 	if err != nil {
@@ -286,9 +281,8 @@ func (m *WorkspaceManager) ResolveWorkspace(ctx context.Context, req WorkspaceRe
 	return lease, nil
 }
 
-// ensureDocsLink mirrors the project-docs entry from the checkout root into the
-// lease so isolated worktrees read the same documentation tree as the checkout.
-// It is best effort: a missing or broken link never blocks the lease.
+// An isolated worktree must read the same documentation tree as the checkout.
+// Best effort: a missing or broken link never blocks the lease.
 func (m *WorkspaceManager) ensureDocsLink(root, leasePath string) {
 	if root == "" || leasePath == "" || root == leasePath {
 		return
@@ -625,10 +619,8 @@ func (m *WorkspaceManager) resolveMutable(ctx context.Context, root string, req 
 	return lease, nil
 }
 
-// DispatchLease attaches to the worktree a dispatch run already worked in.
-// Unlike ResolveWorkspace it accepts a dirty tree: the run's changes are the
-// artifact the harness is about to commit, so a dirtiness check would reject
-// the exact state finalize must handle.
+// Accepts a dirty tree, unlike ResolveWorkspace: the run's changes are the
+// artifact finalize is about to commit.
 func (m *WorkspaceManager) DispatchLease(ctx context.Context, root, branch, preferred string) (*WorkspaceLease, error) {
 	branch = strings.TrimSpace(branch)
 	if m == nil || strings.TrimSpace(root) == "" || branch == "" {
@@ -934,10 +926,8 @@ func (m *WorkspaceManager) ReapExpiredWorkspaces(ctx context.Context) int {
 
 const workspaceExcludeLine = "/.occa-workspaces/"
 
-// ensureWorkspaceExcluded keeps occa's isolated workspace directory out of
-// the repository's status: it adds the directory to the local, untracked
-// <git-common-dir>/info/exclude once per repository. The tracked .gitignore
-// is never edited.
+// Goes into the local, untracked <git-common-dir>/info/exclude once per
+// repository; the tracked .gitignore is never edited.
 func (m *WorkspaceManager) ensureWorkspaceExcluded(ctx context.Context, root string) error {
 	if _, done := m.excluded.Load(root); done {
 		return nil
