@@ -377,6 +377,7 @@ func (f *fakeOverrideRepo) ListByChannel(_ context.Context, platform, channelID 
 }
 
 type fakeChannelRepo struct {
+	mu       sync.Mutex
 	channels map[string]*store.Channel
 	getErr   error
 	getCalls int
@@ -389,6 +390,8 @@ func newFakeChannelRepo() *fakeChannelRepo {
 func (f *fakeChannelRepo) key(platform, channelID string) string { return platform + ":" + channelID }
 
 func (f *fakeChannelRepo) Get(_ context.Context, platform, channelID string) (*store.Channel, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.getCalls++
 	if f.getErr != nil {
 		return nil, f.getErr
@@ -397,6 +400,8 @@ func (f *fakeChannelRepo) Get(_ context.Context, platform, channelID string) (*s
 }
 
 func (f *fakeChannelRepo) channel(platform, channelID string) *store.Channel {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	k := f.key(platform, channelID)
 	ch := f.channels[k]
 	if ch == nil {
