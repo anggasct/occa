@@ -149,6 +149,7 @@ type StageRepo interface {
 	ListRuns(ctx context.Context, workItemID string) ([]StageRun, error)
 	ListRunning(ctx context.Context) ([]StageRun, error)
 	LatestRun(ctx context.Context, workItemID string) (*StageRun, error)
+	ListRunsByWorkspace(ctx context.Context, workspacePath string) ([]StageRun, error)
 	StartBlockedRun(ctx context.Context, block StageRunBlock) (int64, error)
 	LatestBlockedRun(ctx context.Context, workItemID string) (*StageRun, error)
 	AttachInput(ctx context.Context, fallback StageRunBlock, in StageInput) (StageInput, bool, error)
@@ -429,8 +430,6 @@ func (r *sqliteStageRepo) ListRuns(ctx context.Context, workItemID string) ([]St
 	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE work_item_id = ? ORDER BY id`, workItemID)
 }
 
-// LatestRun returns the newest stage run of a work item, whatever its
-// stage: the row a PR surface is projected from. ErrNotFound without one.
 func (r *sqliteStageRepo) LatestRun(ctx context.Context, workItemID string) (*StageRun, error) {
 	runs, err := r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE work_item_id = ? ORDER BY id DESC LIMIT 1`, workItemID)
 	if err != nil {
@@ -444,6 +443,17 @@ func (r *sqliteStageRepo) LatestRun(ctx context.Context, workItemID string) (*St
 
 func (r *sqliteStageRepo) ListRunning(ctx context.Context) ([]StageRun, error) {
 	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE state = ? ORDER BY id`, string(StageStateRunning))
+}
+
+func (r *sqliteStageRepo) ListRunsByWorkspace(ctx context.Context, workspacePath string) ([]StageRun, error) {
+	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE workspace_path = ? ORDER BY id`, workspacePath)
+}
+
+func addStageRunWorkspaceIndex(_ *SQLiteStore, tx *sql.Tx) error {
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_stage_run_workspace ON stage_run (workspace_path);`); err != nil {
+		return fmt.Errorf("store: migrate stage run workspace index: %w", err)
+	}
+	return nil
 }
 
 func (r *sqliteStageRepo) listRuns(ctx context.Context, query string, args ...any) ([]StageRun, error) {
