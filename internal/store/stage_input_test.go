@@ -84,11 +84,48 @@ func TestStartBlockedRunNumbersAttempts(t *testing.T) {
 		t.Fatalf("LatestBlockedRun: %v", err)
 	}
 	if run.ID != id || run.Attempt != 2 || run.State != StageStateBlocked || run.BlockerCode != BlockerWorkspaceDirty ||
-		run.BlockerDetail != "dirty" || run.TriggeredBy != "delivery:fix/d2" || run.StartedAt != 0 || run.EndedAt != 0 {
+		run.BlockerDetail != "dirty" || run.TriggeredBy != "delivery:fix/d2" || run.StartedAt != 0 || run.EndedAt == 0 {
 		t.Fatalf("blocked run = %+v", run)
 	}
 	if _, err := repo.LatestBlockedRun(ctx, "acme/widget#8"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("LatestBlockedRun on an item without one = %v, want ErrNotFound", err)
+	}
+}
+
+func TestEveryBlockedWriteStampsTheEndTime(t *testing.T) {
+	s := tempStore(t)
+	ctx := context.Background()
+	repo := s.StageRepo()
+	seedStageItem(t, repo)
+	before := time.Now().Unix()
+
+	running := startStage(t, repo, StageReview)
+	if err := repo.MarkBlocked(ctx, running, BlockerTimeout, "app restarted"); err != nil {
+		t.Fatalf("MarkBlocked: %v", err)
+	}
+	pending, err := repo.QueueRun(ctx, StageRunStart{WorkItemID: stageTestItem, Stage: StageFix, TriggeredBy: "delivery:fix/d1"})
+	if err != nil {
+		t.Fatalf("QueueRun: %v", err)
+	}
+	if _, err := repo.BlockPending(ctx, StageRunBlock{WorkItemID: stageTestItem, Stage: StageFix, Code: BlockerWorkspaceDirty, Detail: "dirty"}, pending); err != nil {
+		t.Fatalf("BlockPending: %v", err)
+	}
+	created, err := repo.StartBlockedRun(ctx, StageRunBlock{WorkItemID: stageTestItem, Stage: StageMerge, Code: BlockerMergeStarved, Detail: "starved"})
+	if err != nil {
+		t.Fatalf("StartBlockedRun: %v", err)
+	}
+
+	runs, err := repo.ListRuns(ctx, stageTestItem)
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("ListRuns = %+v, %v", runs, err)
+	}
+	for _, run := range runs {
+		if run.State != StageStateBlocked || run.EndedAt < before {
+			t.Fatalf("blocked run %d ended at %d, before %d: %+v", run.ID, run.EndedAt, before, run)
+		}
+	}
+	if runs[2].ID != created || runs[2].EndedAt != runs[2].CreatedAt {
+		t.Fatalf("a run created blocked ends when it is created: %+v", runs[2])
 	}
 }
 

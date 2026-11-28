@@ -341,8 +341,8 @@ func (r *sqliteStageRepo) Heartbeat(ctx context.Context, runID int64, at time.Ti
 }
 
 func (r *sqliteStageRepo) MarkBlocked(ctx context.Context, runID int64, code BlockerCode, detail string) error {
-	return r.updateRunning(ctx, "block", runID, `state = ?, blocker_code = ?, blocker_detail = ?`,
-		string(StageStateBlocked), string(code), detail)
+	return r.updateRunning(ctx, "block", runID, `state = ?, blocker_code = ?, blocker_detail = ?, ended_at = ?`,
+		string(StageStateBlocked), string(code), detail, time.Now().Unix())
 }
 
 func (r *sqliteStageRepo) updateRunning(ctx context.Context, op string, runID int64, set string, setArgs ...any) error {

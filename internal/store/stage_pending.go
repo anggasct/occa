@@ -126,10 +126,10 @@ func (r *sqliteStageRepo) BlockPending(ctx context.Context, block StageRunBlock,
 		}
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE stage_run SET state = ?, blocker_code = ?, blocker_detail = ?,
+		`UPDATE stage_run SET state = ?, blocker_code = ?, blocker_detail = ?, ended_at = ?,
 		 workspace_path = CASE WHEN ? = '' THEN workspace_path ELSE ? END
 		 WHERE id = ? AND state = ?`,
-		string(StageStateBlocked), string(block.Code), block.Detail, block.WorkspacePath, block.WorkspacePath, runID, string(StageStatePending))
+		string(StageStateBlocked), string(block.Code), block.Detail, time.Now().Unix(), block.WorkspacePath, block.WorkspacePath, runID, string(StageStatePending))
 	if err != nil {
 		return 0, fmt.Errorf("store: pending stage run block: %w", err)
 	}
