@@ -75,6 +75,45 @@ func TestStageGraphMigrationFreshAndReopen(t *testing.T) {
 	}
 }
 
+func TestBlockedRunsWithoutAnEndTimeAreBackfilled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	open := func() *SQLiteStore {
+		s, err := OpenWithRetention(path, "", UsageRetention{Retention: time.Hour, MaxRows: 10}, time.Hour)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		return s
+	}
+	s := open()
+	seedStageItem(t, s.StageRepo())
+	now := time.Now().Unix()
+	heartbeaten, err := s.db.Exec(`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, started_at, last_heartbeat_at, created_at)
+		VALUES (?, 'review', 1, 'blocked', 'timeout', 'app restarted', ?, ?, ?)`, stageTestItem, now-100, now-50, now-120)
+	if err != nil {
+		t.Fatalf("insert heartbeaten block: %v", err)
+	}
+	heartbeatenID, _ := heartbeaten.LastInsertId()
+	neverStarted, err := s.db.Exec(`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, created_at)
+		VALUES (?, 'fix', 1, 'blocked', 'workspace_dirty', 'dirty', ?)`, stageTestItem, now-120)
+	if err != nil {
+		t.Fatalf("insert never-started block: %v", err)
+	}
+	neverStartedID, _ := neverStarted.LastInsertId()
+	if _, err := s.db.Exec("PRAGMA user_version=28"); err != nil {
+		t.Fatalf("rewind version: %v", err)
+	}
+	_ = s.Close()
+
+	s = open()
+	defer func() { _ = s.Close() }()
+	for id, want := range map[int64]int64{heartbeatenID: now - 50, neverStartedID: now - 120} {
+		var ended int64
+		if err := s.db.QueryRow(`SELECT ended_at FROM stage_run WHERE id = ?`, id).Scan(&ended); err != nil || ended != want {
+			t.Fatalf("run %d ended_at = %d, %v; want %d", id, ended, err, want)
+		}
+	}
+}
+
 func TestStageRunsByWorkspace(t *testing.T) {
 	s := tempStore(t)
 	ctx := context.Background()

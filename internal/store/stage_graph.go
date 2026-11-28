@@ -450,8 +450,18 @@ func (r *sqliteStageRepo) ListRunsByWorkspace(ctx context.Context, workspacePath
 }
 
 func addStageRunWorkspaceIndex(_ *SQLiteStore, tx *sql.Tx) error {
-	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_stage_run_workspace ON stage_run (workspace_path);`); err != nil {
-		return fmt.Errorf("store: migrate stage run workspace index: %w", err)
+	statements := []string{
+		`CREATE INDEX IF NOT EXISTS idx_stage_run_workspace ON stage_run (workspace_path);`,
+		`UPDATE stage_run SET ended_at = CASE
+			WHEN last_heartbeat_at > 0 THEN last_heartbeat_at
+			WHEN started_at > 0 THEN started_at
+			ELSE created_at END
+		 WHERE state = 'blocked' AND ended_at = 0;`,
+	}
+	for _, ddl := range statements {
+		if _, err := tx.Exec(ddl); err != nil {
+			return fmt.Errorf("store: migrate stage run workspace index: %w", err)
+		}
 	}
 	return nil
 }
