@@ -205,8 +205,8 @@ func TestQueuedCardSettlesAfterEarlySkip(t *testing.T) {
 	}
 }
 
-// IMP-116 B4: a new run of a PR whose card was left on failed edits the card
-// again; a blocked PR stays frozen.
+// A new run of a PR whose card was left on failed edits the card again; a
+// blocked PR stays frozen.
 func TestNewRunReopensFailedCard(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		srv, st, _ := newSurfaceServer(t)
@@ -215,11 +215,9 @@ func TestNewRunReopensFailedCard(t *testing.T) {
 		ep := srv.endpoints["/review"]
 		ep.Admit = defaultCatchAllAdmit()
 		srv.endpoints["/review"] = ep
-		srv.syncPhaseParent(ctx, ep, truthPR, surfaceEnvelope(), PhaseFailed)
+		seedFailedRecord(t, srv, st, truthPR, store.StageReview)
+		srv.syncPhaseParent(ctx, ep, truthPR, surfaceEnvelope(), PhaseReview)
 		if blocked {
-			if _, err := st.PRQueueRepo().EnsurePR(ctx, truthPR, "thread-1", "root-1"); err != nil {
-				t.Fatal(err)
-			}
 			if err := st.PRQueueRepo().SetBlocked(ctx, truthPR, "fix made no change — operator action required"); err != nil {
 				t.Fatal(err)
 			}

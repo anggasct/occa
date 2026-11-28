@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/anggasct/occa/internal/store"
 )
 
 func TestMissingRevisionRetryClass(t *testing.T) {
@@ -25,20 +27,20 @@ func TestSurfaceReopensFailedOnRetry(t *testing.T) {
 	prKey := "acme/widget#181"
 	envelope := surfaceEnvelope()
 
-	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseFailed)
+	seedFailedRecord(t, srv, st, prKey, store.StageReview)
+	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseReview)
 	if _, phase, _, ok := srv.prSurfaceState(prKey); !ok || phase != PhaseFailed {
 		t.Fatalf("surface phase = %q, want failed", phase)
-	}
-	if _, err := st.PRQueueRepo().EnsurePR(ctx, prKey, "thread-9", "parent-1"); err != nil {
-		t.Fatalf("ensure pr: %v", err)
 	}
 	if !srv.planRetry(ep, prKey, 0, fmt.Errorf("%w: revision deadbeef not in /repo after fetch", ErrRevisionMissing), &WebhookWorkContext{}, false, false) {
 		t.Fatal("missing revision must schedule a retry")
 	}
 
 	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseReview)
+	// The queue row names the parent's home: the failed line and the retry's
+	// lane line are both edits in place.
 	_, edited, _, _ := rec.snapshot()
-	if len(edited) != 1 {
+	if len(edited) != 2 || edited[1].text != "👀 acme/widget#181 — review" {
 		t.Fatalf("a retried failed surface must accept the next phase write: %+v", edited)
 	}
 	if _, phase, _, ok := srv.prSurfaceState(prKey); !ok || phase != PhaseReview {
@@ -47,16 +49,17 @@ func TestSurfaceReopensFailedOnRetry(t *testing.T) {
 }
 
 func TestSurfaceFailedFrozenWithoutRetry(t *testing.T) {
-	srv, _, rec := newSurfaceServer(t)
+	srv, st, rec := newSurfaceServer(t)
 	ep := srv.endpoints["/review"]
 	ctx := context.Background()
 	prKey := "acme/widget#181"
 	envelope := surfaceEnvelope()
 
-	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseFailed)
+	seedFailedRecord(t, srv, st, prKey, store.StageReview)
 	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseReview)
-	_, edited, _, _ := rec.snapshot()
-	if len(edited) != 0 {
+	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseReview)
+	// Only the failed line itself was written; the lane write was refused.
+	if _, edited, _, _ := rec.snapshot(); len(edited) != 1 || edited[0].text != "❌ acme/widget#181 — review · failed" {
 		t.Fatalf("a failed surface must stay frozen without a retry: %+v", edited)
 	}
 	if _, phase, _, ok := srv.prSurfaceState(prKey); !ok || phase != PhaseFailed {

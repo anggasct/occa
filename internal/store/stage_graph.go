@@ -148,6 +148,7 @@ type StageRepo interface {
 	EndRun(ctx context.Context, runID int64, state StageState, detail string) error
 	ListRuns(ctx context.Context, workItemID string) ([]StageRun, error)
 	ListRunning(ctx context.Context) ([]StageRun, error)
+	LatestRun(ctx context.Context, workItemID string) (*StageRun, error)
 	StartBlockedRun(ctx context.Context, block StageRunBlock) (int64, error)
 	LatestBlockedRun(ctx context.Context, workItemID string) (*StageRun, error)
 	AttachInput(ctx context.Context, fallback StageRunBlock, in StageInput) (StageInput, bool, error)
@@ -426,6 +427,19 @@ func stageRunState(ctx context.Context, tx *sql.Tx, runID int64) (StageState, er
 
 func (r *sqliteStageRepo) ListRuns(ctx context.Context, workItemID string) ([]StageRun, error) {
 	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE work_item_id = ? ORDER BY id`, workItemID)
+}
+
+// LatestRun returns the newest stage run of a work item, whatever its
+// stage: the row a PR surface is projected from. ErrNotFound without one.
+func (r *sqliteStageRepo) LatestRun(ctx context.Context, workItemID string) (*StageRun, error) {
+	runs, err := r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE work_item_id = ? ORDER BY id DESC LIMIT 1`, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, fmt.Errorf("store: latest stage run %s: %w", workItemID, ErrNotFound)
+	}
+	return &runs[0], nil
 }
 
 func (r *sqliteStageRepo) ListRunning(ctx context.Context) ([]StageRun, error) {

@@ -423,22 +423,19 @@ func timeoutSummary(budget, stallFreshness time.Duration, workCtx *WebhookWorkCo
 // thread carries the state line and a single run outcome message.
 func (s *Server) emitPRAudit(ctx context.Context, ep config.EndpointConfig, envelope WebhookEnvelope, status, reason, prKey, threadID string, outcomePosted bool) {
 	skip := isSkippedStatus(status)
-	phase := s.currentSurfacePhase(prKey)
-	if !skip {
-		if phase == "" || phase == PhaseQueued {
-			if admissionPhase(ep.Workflow) != "" {
-				phase = PhaseForWorkflow(ep.Workflow)
-			}
-		}
-		if strings.EqualFold(strings.TrimSpace(status), "FAILED") {
-			phase = PhaseFailed
-		}
+	lane := s.registryLane(prKey)
+	if !skip && (lane == "" || lane == PhaseQueued) && admissionPhase(ep.Workflow) != "" {
+		lane = PhaseForWorkflow(ep.Workflow)
 	}
+	// How the run ended is the record's to show: a run that failed holds its
+	// lane as failed, or as blocked once the PR is blocked.
+	view := s.surfaceLaneHeld(ctx, prKey, lane)
+	phase := view.phase()
 	if phase == "" {
 		return
 	}
 	if !skip {
-		s.syncPhaseParent(ctx, ep, prKey, envelope, phase)
+		s.syncPhaseParent(ctx, ep, prKey, envelope, view.lane)
 	}
 	if strings.TrimSpace(threadID) == "" {
 		return
@@ -456,6 +453,7 @@ func (s *Server) emitPRAudit(ctx context.Context, ep config.EndpointConfig, enve
 	}
 	s.ensureThreadStatus(ctx, ep.Platform, ep.ChannelID, threadID, taskRepo, branch, prKey, ThreadStatusUpdate{
 		Phase:   phase,
+		Lane:    view.lane,
 		Waiting: waiting,
 		Next:    NextStepForPhase(phase),
 		Action:  action,

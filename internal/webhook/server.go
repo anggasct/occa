@@ -1970,12 +1970,16 @@ func (s *Server) failWorkspace(item dispatchItem, receipt *store.WebhookDelivery
 	}
 	slim := redactAuditSummary(FormatThreadSlimCard(envelope, item.ep.Workflow, TaskFailed, s.statusIcons), item.ep.Secret)
 	target := threadTargetFor(item.ep.Platform, item.ep.ChannelID, threadID)
-	if repo, branch := TaskRepoBranch(WebhookExecutionKey{}, envelope); repo != "" && branch != "" {
-		s.postPhaseBannerIfChanged(context.Background(), item.ep.Platform, item.ep.ChannelID, threadID, repo, branch, item.ep.Workflow, summary)
-		s.ensureThreadStatus(context.Background(), item.ep.Platform, item.ep.ChannelID, threadID, repo, branch, "", ThreadStatusUpdate{
-			Phase:   PhaseFailed,
-			Waiting: waitingReasonForGate(envelope),
-		})
+	// A PR thread already carries the outcome of its run, and the block when
+	// the workspace handed the PR off. Only a task thread without a PR gets
+	// its failed line written here.
+	if item.prKey == "" {
+		if repo, branch := TaskRepoBranch(WebhookExecutionKey{}, envelope); repo != "" && branch != "" {
+			s.postPhaseBannerIfChanged(context.Background(), item.ep.Platform, item.ep.ChannelID, threadID, repo, branch, item.ep.Workflow, summary)
+			update := failedTaskStatus("")
+			update.Waiting = waitingReasonForGate(envelope)
+			s.ensureThreadStatus(context.Background(), item.ep.Platform, item.ep.ChannelID, threadID, repo, branch, "", update)
+		}
 	}
 	if strings.TrimSpace(summary) != "" {
 		slim = strings.TrimSpace(slim) + "\n" + strings.TrimSpace(summary)

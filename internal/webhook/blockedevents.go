@@ -33,6 +33,7 @@ func (s *Server) unblockOnNewHead(item dispatchItem, row *store.PRRun, envelope 
 		return false
 	}
 	s.reopenPRSurface(item.prKey)
+	s.repaintReleasedSurface(context.Background(), item.prKey)
 	s.clearEscalated(item.prKey)
 	s.supersedeWaitingInputs(context.Background(), item.prKey, "superseded: new commits")
 	headline := describeBlock(row.BlockedReason).Headline

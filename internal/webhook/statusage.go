@@ -346,6 +346,9 @@ func (s *Server) refreshRunAges(ctx context.Context, now time.Time) int {
 
 		pending := parentPending || threadPending
 		phase := s.runAgePhase(row)
+		if held := s.recordHeld(ctx, row.PRKey, &row); held != "" {
+			phase = held
+		}
 		if pending && pendingPhase != "" {
 			phase = pendingPhase
 		}
@@ -392,7 +395,7 @@ func (s *Server) refreshRunAges(ctx context.Context, now time.Time) int {
 		repo, prNumber, _ := splitPRKey(row.PRKey)
 		rootID, threadID, prURL, branch := s.runAgeSurface(row)
 		if parentBase == "" {
-			parentBase = s.phaseParentBase(ctx, repo, prNumber, row.PRKey, phase)
+			parentBase = s.phaseParentBase(ctx, repo, prNumber, row.PRKey, surfaceView{lane: phase})
 		}
 		if threadBase == "" {
 			threadBase = strings.TrimSpace(row.ThreadStatusBase)

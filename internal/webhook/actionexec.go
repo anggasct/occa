@@ -49,6 +49,9 @@ func (s *Server) retryLane(ctx context.Context, prKey, modelOverride, prefix str
 		s.clearEscalated(prKey)
 	}
 	s.reopenPRSurface(prKey)
+	if blocked {
+		s.repaintReleasedParent(ctx, prKey)
+	}
 	var ran []store.Stage
 	if blocked {
 		ran = s.runWaitingInputs(ctx, prKey)
@@ -108,8 +111,10 @@ func (s *Server) effectUnblock(ctx context.Context, _ FireActionRequest, v *acti
 	}
 	s.clearEscalated(prKey)
 	s.reopenPRSurface(prKey)
+	s.repaintReleasedParent(ctx, prKey)
 	ran := s.runWaitingInputs(ctx, prKey)
 	if len(ran) == 0 {
+		s.askRetryOnPinnedLine(ctx, prKey)
 		return "blocker cleared — no queued input to run", nil
 	}
 	names := make([]string, 0, len(ran))
@@ -129,6 +134,7 @@ func (s *Server) cancelLane(ctx context.Context, prKey string) (int, error) {
 				return 0, uerr
 			}
 			s.reopenPRSurface(prKey)
+			defer s.repaintReleasedSurface(ctx, prKey)
 			s.clearEscalated(prKey)
 			s.supersedeWaitingInputs(ctx, prKey, "cancelled by operator")
 		}
@@ -182,6 +188,7 @@ func (s *Server) effectSkipStage(ctx context.Context, req FireActionRequest, v *
 			}
 			s.clearEscalated(prKey)
 			s.reopenPRSurface(prKey)
+			s.repaintReleasedParent(ctx, prKey)
 		}
 	}
 	if d := s.liveDispatcher(prKey); d != nil {
@@ -230,10 +237,12 @@ func (s *Server) effectRecheck(ctx context.Context, _ FireActionRequest, v *acti
 		}
 		s.clearEscalated(prKey)
 		s.reopenPRSurface(prKey)
+		s.repaintReleasedParent(ctx, prKey)
 		ran := s.runWaitingInputs(ctx, prKey)
 		if len(ran) > 0 {
 			return "GitHub reachable again — re-running queued input", nil
 		}
+		s.askRetryOnPinnedLine(ctx, prKey)
 		return "GitHub reachable again — blocker released", nil
 	}
 	return "live state is " + state, nil
@@ -301,6 +310,7 @@ func (s *Server) effectFix(ctx context.Context, v *actionView, kind string) (str
 	}
 	s.clearEscalated(prKey)
 	s.reopenPRSurface(prKey)
+	s.repaintReleasedParent(ctx, prKey)
 	repo, number, _ := splitPRKey(prKey)
 	if err := s.enqueueAutoFixCI(ctx, repo, number, s.livePRHeadSHA(ctx, prKey), []string{kind}); err != nil {
 		return "", err
@@ -323,6 +333,7 @@ func (s *Server) effectRebind(ctx context.Context, _ FireActionRequest, v *actio
 	}
 	s.clearEscalated(prKey)
 	s.reopenPRSurface(prKey)
+	defer s.repaintReleasedSurface(ctx, prKey)
 	return "binding re-established", nil
 }
 
@@ -377,6 +388,7 @@ func (s *Server) effectCleanWorkspace(ctx context.Context, req FireActionRequest
 	}
 	s.clearEscalated(v.prKey())
 	s.reopenPRSurface(v.prKey())
+	defer s.repaintReleasedSurface(ctx, v.prKey())
 	return "workspace " + mode + " done — blocker released", nil
 }
 
