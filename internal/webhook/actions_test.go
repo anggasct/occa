@@ -373,3 +373,31 @@ func TestOperatorReviewKeyDedupesGitHubEvent(t *testing.T) {
 		t.Fatalf("event receipt = %+v, want a same-head duplicate skip", receipt)
 	}
 }
+
+func TestListActivityMergesActionsAndStageRuns(t *testing.T) {
+	srv, st, _ := operatorTestServer(t, func(_, _ string) bool { return true })
+	seedActionWorkItem(t, st)
+	seedActionRun(t, st, store.StageReview, store.StageStateFailed, "")
+	if _, _, err := st.StageRepo().RecordAction(context.Background(), store.ActionRequest{
+		WorkItemID: actionTestPR, Action: ActionRetry, Actor: "owner", IdempotencyKey: "activity-test", Result: "accepted", Sentence: "Re-running the stage.",
+	}); err != nil {
+		t.Fatalf("record action: %v", err)
+	}
+	entries, err := srv.ListActivity(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListActivity: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v", entries)
+	}
+	kinds := map[string]bool{}
+	for _, entry := range entries {
+		kinds[entry.Kind] = true
+		if entry.WorkItemID != actionTestPR {
+			t.Fatalf("entry item: %+v", entry)
+		}
+	}
+	if !kinds["action"] || !kinds["stage"] {
+		t.Fatalf("missing action or stage entries: %+v", entries)
+	}
+}

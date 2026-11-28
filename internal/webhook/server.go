@@ -138,6 +138,7 @@ type Server struct {
 	activeRunsMu          sync.Mutex
 	activeRuns            map[string]*activeRun
 	operatorAuthorizer    func(platform, userID string) bool
+	actionObserver        func(ActionOutcome)
 	promptDir             string
 	retryBackoffs         map[failureClass][]time.Duration
 	retryBodyBuilder      func(ctx context.Context, repo, number, kind string) (body []byte, eventType string, err error)

@@ -93,6 +93,10 @@ func (r *sqliteStageRepo) getActionByKey(ctx context.Context, key string) (*Acti
 	return &a, nil
 }
 
+func (r *sqliteStageRepo) GetActionByKey(ctx context.Context, key string) (*ActionRequest, error) {
+	return r.getActionByKey(ctx, key)
+}
+
 func (r *sqliteStageRepo) GetAction(ctx context.Context, id int64) (*ActionRequest, error) {
 	var a ActionRequest
 	err := r.db.QueryRowContext(ctx,
@@ -127,6 +131,31 @@ func (r *sqliteStageRepo) ListActions(ctx context.Context, workItemID string) ([
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: action list rows: %w", err)
+	}
+	return out, nil
+}
+
+func (r *sqliteStageRepo) ListRecentActions(ctx context.Context, limit int) ([]ActionRequest, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, work_item_id, stage_run_id, action, actor, reason, idempotency_key, result, code, sentence, detail, created_at
+		 FROM action_request ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: recent action list: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ActionRequest
+	for rows.Next() {
+		var a ActionRequest
+		if err := rows.Scan(&a.ID, &a.WorkItemID, &a.StageRunID, &a.Action, &a.Actor, &a.Reason, &a.IdempotencyKey, &a.Result, &a.Code, &a.Sentence, &a.Detail, &a.CreatedAt); err != nil {
+			return nil, fmt.Errorf("store: recent action scan: %w", err)
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: recent action rows: %w", err)
 	}
 	return out, nil
 }

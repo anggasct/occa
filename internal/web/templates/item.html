@@ -1,0 +1,43 @@
+{{define "item"}}{{template "head" .}}
+{{with .Detail}}
+<p><a class="button" href="/">← Inbox</a></p>
+<h1>{{.Item.ID}}</h1>
+<p class="muted">{{.Item.Kind}} · {{.Phases.Phase}} · attempt {{.Phases.Attempt}} · <span class="{{.Phases.State | stateClass}}">{{.Phases.State}}</span>{{if .Phases.BlockerCode}} · {{.Phases.BlockerCode}}{{end}}</p>
+<div class="meta">
+{{if $.Links.PR}}<a class="button" href="{{$.Links.PR}}">Open PR</a>{{end}}
+{{if $.Links.Spec}}<a class="button" href="{{$.Links.Spec}}">Open spec</a>{{end}}
+{{range .Actions}}<a class="button primary" href="/w/{{$.Detail.Item.ID | urlquery}}?act={{.}}">{{.}}</a>{{end}}
+</div>
+{{with $.Sheet}}
+<section class="sheet" aria-label="Action sheet">
+<h2>{{.Action}}</h2>
+<form data-action-form data-id="{{$.Detail.Item.ID}}" data-action="{{.Action}}">
+<label for="reason">Reason{{if .RequiresReason}} (required){{end}}</label>
+<textarea id="reason" name="reason" {{if .RequiresReason}}required{{end}}>{{.Reason}}</textarea>
+{{if .Profile}}<label for="profile">Model profile</label><input id="profile" name="profile" placeholder="provider/model" required>{{end}}
+{{if .Mode}}<label for="mode">Workspace mode</label><select id="mode" name="mode"><option value="snapshot">snapshot</option><option value="discard">discard</option></select>{{end}}
+{{if .RequiresConfirm}}<label for="confirm">Type {{.ConfirmValue}} to confirm</label><input id="confirm" name="confirm" autocomplete="off" required>{{end}}
+<p><button class="primary" type="submit">Run {{.Action}}</button> <a class="button" href="/w/{{$.Detail.Item.ID | urlquery}}">Cancel</a></p>
+<div class="result" aria-live="polite"></div>
+</form>
+</section>
+{{end}}
+<section class="panel section">
+<h2>Stage timeline</h2>
+<div class="timeline">
+{{range .Stages}}
+<div class="stage {{.State | stateClass}}">
+<strong>{{.Stage}} · attempt {{.Attempt}}</strong> <span class="{{.State | stateClass}}">{{.State}}</span>
+<div class="meta"><span>started {{.StartedAt | timestamp}}</span><span>ended {{.EndedAt | timestamp}}</span>{{if .WorkspacePath}}<span>{{.WorkspacePath}}</span>{{end}}</div>
+{{if .BlockerDetail}}<div class="meta">{{.BlockerDetail}}</div>{{end}}
+{{if .GateResult}}<div class="meta">gate {{.GateResult}}</div>{{end}}
+</div>
+{{else}}<p class="muted">No stage runs yet.</p>{{end}}
+</div>
+</section>
+<section class="panel section">
+<h2>Waiting inputs</h2>
+{{range .WaitingInputs}}<div class="card"><strong>{{.DeliveryID}}</strong><div class="meta">{{.Endpoint}} · {{.ReceivedAt | timestamp}}</div></div>{{else}}<p class="muted">No waiting inputs.</p>{{end}}
+</section>
+{{end}}
+{{template "foot" .}}{{end}}
