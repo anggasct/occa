@@ -132,6 +132,18 @@ func (h *blockedHarness) waitInputs(t *testing.T, n int) []store.StageInput {
 	return got
 }
 
+// waitDispatcherIdle waits until the PR dispatcher has finished keeping the
+// requests. A kept receipt reads `received` a moment before the dispatcher
+// clears its active item, and /retry answers "already queued or running" for
+// as long as that item is set.
+func (h *blockedHarness) waitDispatcherIdle(t *testing.T) {
+	t.Helper()
+	waitForCondition(t, "dispatcher idle after keeping the request", func() bool {
+		d := h.srv.liveDispatcher(stagePR)
+		return d == nil || (!d.isActive() && d.queueLen() == 0)
+	})
+}
+
 func (h *blockedHarness) receipt(t *testing.T, endpoint, deliveryID string) *store.WebhookDelivery {
 	t.Helper()
 	d, err := h.st.WebhookDeliveryRepo().Get(context.Background(), endpoint, deliveryID)
@@ -328,10 +340,7 @@ func TestRetryRunsNewestWaitingInputPerStage(t *testing.T) {
 			for _, in := range h.waitInputs(t, tc.inputs) {
 				waitForDeliveryStatus(t, h.st, in.Endpoint, in.DeliveryID, store.WebhookStatusReceived)
 			}
-			waitForCondition(t, "dispatcher idle after keeping the request", func() bool {
-				d := h.srv.liveDispatcher(stagePR)
-				return d == nil || (!d.isActive() && d.queueLen() == 0)
-			})
+			h.waitDispatcherIdle(t)
 
 			reply, _, err := h.srv.operatorRetry(context.Background(), operatorMsg("thread-pr", "/retry"), stagePR)
 			if err != nil || reply != tc.reply {
@@ -583,6 +592,7 @@ func TestBlockedPRKeepsEachEndpointCopy(t *testing.T) {
 	for _, in := range inputs {
 		waitForDeliveryStatus(t, h.st, in.Endpoint, in.DeliveryID, store.WebhookStatusReceived)
 	}
+	h.waitDispatcherIdle(t)
 	if inputs[0].Endpoint != reviewEP || inputs[1].Endpoint != fixEP {
 		t.Fatalf("inputs = %+v, want one per endpoint", inputs)
 	}
@@ -616,6 +626,7 @@ func TestBootRecoveryKeepsWaitingInputReceipt(t *testing.T) {
 		t.Fatalf("kept receipt = %s, want received", d.Status)
 	}
 	h.srv.claimGrace = grace
+	h.waitDispatcherIdle(t)
 	if reply, _, err := h.srv.operatorRetry(context.Background(), operatorMsg("thread-pr", "/retry"), stagePR); err != nil || reply != "Re-running review for acme/widget#7." {
 		t.Fatalf("retry = %q, %v", reply, err)
 	}
