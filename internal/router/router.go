@@ -33,8 +33,29 @@ type Command struct {
 	Handler func(ctx context.Context, msg channel.IncomingMessage, args string) (string, error)
 }
 
+// operatorThreadCommands act on the PR their thread tracks. Each is handed
+// to the operator hook, which owns what the command does; the list backs both
+// the command table and the native menu.
+var operatorThreadCommands = []struct{ name, description string }{
+	{"queue", "Show the PR queue (in a PR thread)"},
+	{"retry", "Re-run the PR task (in a PR thread)"},
+	{"retry-with", "Re-run the PR task on another model (in a PR thread)"},
+	{"unblock", "Release a blocked PR queue (in a PR thread)"},
+	{"skip", "Skip the PR stage, with a reason (in a PR thread)"},
+	{"cancel", "Cancel the PR queue (in a PR thread)"},
+	{"recheck", "Re-read the live PR state of a blocked PR (in a PR thread)"},
+	{"re-review", "Queue a fresh review of the PR head (in a PR thread)"},
+	{"fix-ci", "Queue a CI fix run for a blocked PR (in a PR thread)"},
+	{"fix-review", "Queue a review fix run for a blocked PR (in a PR thread)"},
+	{"rebind", "Re-bind a PR thread that lost its binding (in a PR thread)"},
+	{"merge-now", "Merge with a reason and a typed confirm (in a PR thread)"},
+	{"approve", "Approve a stage waiting on a person (in a PR thread)"},
+	{"reject", "Reject a stage, with a reason (in a PR thread)"},
+	{"clean", "Clean a dirty workspace: mode and reason (in a PR thread)"},
+}
+
 func (r *Router) MenuCommands() []channel.MenuCommand {
-	return []channel.MenuCommand{
+	menu := []channel.MenuCommand{
 		{Alias: "help", Description: "Show available commands"},
 		{Alias: "status", Description: "Agent health and session info"},
 		{Alias: "health", Description: "Show system health"},
@@ -56,15 +77,16 @@ func (r *Router) MenuCommands() []channel.MenuCommand {
 		{Alias: "loop", Description: "Repeat a prompt on an interval", HasArgs: true},
 		{Alias: "loops", Description: "List active loops in this conversation"},
 		{Alias: "skills", Description: "List the skills this workdir loads"},
-		{Alias: "queue", Description: "Show the PR queue (in a PR thread)", HasArgs: true},
-		{Alias: "retry", Description: "Re-run the PR task (in a PR thread)", HasArgs: true},
-		{Alias: "skip", Description: "Skip the active PR run (in a PR thread)", HasArgs: true},
-		{Alias: "cancel", Description: "Cancel the PR queue (in a PR thread)", HasArgs: true},
-		{Alias: "inbox", Description: "List the PRs that wait on you"},
-		{Alias: "digest", Description: "Show the last 24h summary"},
-		{Alias: "webhooks", Description: "Recent webhook delivery diagnostics"},
-		{Alias: "connect-repo", Description: "Show the 4-hook wiring checklist for owner/repo", HasArgs: true},
 	}
+	for _, c := range operatorThreadCommands {
+		menu = append(menu, channel.MenuCommand{Alias: c.name, Description: c.description, HasArgs: true})
+	}
+	return append(menu,
+		channel.MenuCommand{Alias: "inbox", Description: "List the PRs that wait on you"},
+		channel.MenuCommand{Alias: "digest", Description: "Show the last 24h summary"},
+		channel.MenuCommand{Alias: "webhooks", Description: "Recent webhook delivery diagnostics"},
+		channel.MenuCommand{Alias: "connect-repo", Description: "Show the 4-hook wiring checklist for owner/repo", HasArgs: true},
+	)
 }
 
 type AgentInstance interface {
@@ -863,12 +885,11 @@ func (r *Router) registerDefaults() {
 		Name:    "digest",
 		Handler: r.handleDigest,
 	}
-	for _, name := range []string{"queue", "retry", "skip", "cancel"} {
-		name := name
-		r.commands[name] = Command{
-			Name: name,
+	for _, c := range operatorThreadCommands {
+		r.commands[c.name] = Command{
+			Name: c.name,
 			Handler: func(ctx context.Context, msg channel.IncomingMessage, args string) (string, error) {
-				return r.handleOperatorCommand(ctx, msg, name, args)
+				return r.handleOperatorCommand(ctx, msg, c.name, args)
 			},
 		}
 	}

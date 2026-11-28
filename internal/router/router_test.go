@@ -3905,9 +3905,9 @@ func TestMenuListsOperatorCommands(t *testing.T) {
 	for _, m := range r.MenuCommands() {
 		names[m.Alias] = true
 	}
-	for _, want := range []string{"queue", "retry", "skip", "cancel"} {
-		if !names[want] {
-			t.Fatalf("menu missing /%s", want)
+	for _, c := range operatorThreadCommands {
+		if !names[c.name] {
+			t.Fatalf("menu missing /%s", c.name)
 		}
 	}
 }

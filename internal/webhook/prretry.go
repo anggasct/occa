@@ -18,6 +18,8 @@ type failureClass int
 const (
 	failureModel failureClass = iota
 	failureStall
+	failureTimeout
+	failureTransport
 	failureBuild
 	failureNoWork
 	failurePermission
@@ -31,6 +33,10 @@ func (c failureClass) label() string {
 	switch c {
 	case failureStall:
 		return "provider stall"
+	case failureTimeout:
+		return "timeout"
+	case failureTransport:
+		return "transport error"
 	case failureBuild:
 		return "build/test failure"
 	case failureNoWork:
@@ -50,14 +56,15 @@ func (c failureClass) label() string {
 	}
 }
 
+// retryPolicyFor is the automatic retry budget per failure class: a run
+// chain gets two retries, 30 s and then 2 m apart. A failure outside the
+// list is never retried on its own and is blocked for the operator at once.
 func retryPolicyFor(class failureClass) (int, []time.Duration) {
 	switch class {
-	case failureStall, failureReviewNotPosted:
-		return 1, []time.Duration{0}
-	case failureBuild, failureNoWork, failurePermission, failurePush, failurePRCreate:
-		return 2, []time.Duration{60 * time.Second, 5 * time.Minute}
+	case failureStall, failureTimeout, failureNoWork, failureModel, failureTransport, failurePush, failurePRCreate, failureReviewNotPosted:
+		return 2, []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute}
 	default:
-		return 3, []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute}
+		return 0, nil
 	}
 }
 
@@ -95,7 +102,7 @@ func classifyFailure(execErr error, workCtx *WebhookWorkContext, stallFreshness 
 		return failureReviewNotPosted
 	}
 	if errors.Is(execErr, ErrRevisionMissing) {
-		return failureBuild
+		return failureTransport
 	}
 	if timedOut {
 		var progress relay.TurnProgress
@@ -105,7 +112,7 @@ func classifyFailure(execErr error, workCtx *WebhookWorkContext, stallFreshness 
 		if isStallProgress(progress, stallFreshness) {
 			return failureStall
 		}
-		return failureBuild
+		return failureTimeout
 	}
 	if errors.Is(execErr, relay.ErrStreamFailed) ||
 		errors.Is(execErr, relay.ErrStreamRead) ||
@@ -281,14 +288,31 @@ func (s *Server) escalateBlocked(ep config.EndpointConfig, prKey string, row *st
 
 func (s *Server) escalateBlockedReason(ep config.EndpointConfig, prKey string, row *store.PRRun, class failureClass, used, max int, reason, why string) {
 	kind := runKind(row)
+	notRetryable := reason == "" && max == 0
+	what := fmt.Sprintf("%s run failed %d/%d times", kind, used, max)
 	if reason == "" {
-		reason = escalateReason(kind, class, used, max)
+		if notRetryable {
+			// Nothing was scheduled, so the reason names the class instead
+			// of an exhaustion count.
+			reason = notAutoRetryableReason(kind, class.label())
+			what = kind + " run stopped on " + class.label()
+		} else {
+			reason = escalateReason(kind, class, used, max)
+		}
 	}
 	if why == "" {
 		why = class.label()
 	}
-	what := fmt.Sprintf("%s run failed %d/%d times", kind, used, max)
 	if !s.escalateBlock(ep, prKey, row, reason, what, why) {
+		return
+	}
+	if notRetryable {
+		slog.Error("webhook: PR blocked, failure not auto-retryable",
+			"endpoint", ep.Name,
+			"pr_key", prKey,
+			"kind", kind,
+			"class", class.label(),
+		)
 		return
 	}
 	slog.Error("webhook: PR blocked after retry exhaustion",
@@ -402,7 +426,7 @@ func (s *Server) handOffWorkspace(ep config.EndpointConfig, prKey string, row *s
 		reason += ": " + detail
 		why = detail
 	}
-	if !s.escalateBlock(ep, prKey, row, reason, kind+" run could not start", why) {
+	if !s.escalateBlockAt(ep, prKey, row, reason, kind+" run could not start", why, WorkspacePathOf(werr)) {
 		return
 	}
 	slog.Warn("webhook: PR handed off, workspace not usable",
@@ -445,6 +469,12 @@ func replyExcerpt(text, secret string) string {
 // escalateBlock marks the PR blocked and tells the operator once per blocking
 // episode. It reports whether this call started the episode.
 func (s *Server) escalateBlock(ep config.EndpointConfig, prKey string, row *store.PRRun, reason, what, why string) bool {
+	return s.escalateBlockAt(ep, prKey, row, reason, what, why, "")
+}
+
+// escalateBlockAt is escalateBlock for a reason about one worktree, whose
+// path is kept on the blocked attempt.
+func (s *Server) escalateBlockAt(ep config.EndpointConfig, prKey string, row *store.PRRun, reason, what, why, workspacePath string) bool {
 	if row.Status == store.PRStatusBlocked {
 		return false
 	}
@@ -452,7 +482,7 @@ func (s *Server) escalateBlock(ep config.EndpointConfig, prKey string, row *stor
 		slog.Warn("webhook: block mark failed", "pr_key", prKey, "error", err)
 		return false
 	}
-	s.stages.block(context.Background(), prKey, blockedRunStage(row.ActiveKind, ep.Workflow), reason)
+	s.stages.blockAt(context.Background(), prKey, blockedRunStage(row.ActiveKind, ep.Workflow), reason, workspacePath)
 	if !s.markEscalated(prKey) {
 		return false
 	}
@@ -544,10 +574,6 @@ func (s *Server) planRetry(ep config.EndpointConfig, prKey string, receiptID int
 		)
 		return false
 	}
-	if class == failureNoWork {
-		s.handOffNoChange(ep, prKey, row, workCtx)
-		return false
-	}
 	if class == failurePermission {
 		s.handOffPermissionDenied(ep, prKey, row, workCtx)
 		return false
@@ -557,6 +583,10 @@ func (s *Server) planRetry(ep config.EndpointConfig, prKey string, receiptID int
 		return false
 	}
 	if row.RetryCount >= max {
+		if class == failureNoWork {
+			s.handOffNoChange(ep, prKey, row, workCtx)
+			return false
+		}
 		s.escalateBlocked(ep, prKey, row, class, row.RetryCount, max)
 		return false
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -38,6 +39,9 @@ type StageRunBlock struct {
 	Code        BlockerCode
 	Detail      string
 	TriggeredBy string
+	// WorkspacePath is set when the block is about one worktree (a dirty
+	// checkout), so clean_workspace can name it without parsing the reason.
+	WorkspacePath string
 }
 
 func addStageInputPayload(_ *SQLiteStore, tx *sql.Tx) error {
@@ -66,6 +70,39 @@ CREATE INDEX IF NOT EXISTS idx_stage_input_open ON stage_input (stage_run_id, st
 	return nil
 }
 
+// attemptCounters derives the retry counters of a new attempt from the
+// previous one: a re-execution of the same delivery is an automatic retry;
+// an operator-triggered delivery resets the automatic budget and counts a
+// manual retry; a fresh external trigger keeps the manual count so the
+// reason-required cap still binds.
+func attemptCounters(ctx context.Context, tx *sql.Tx, start StageRunStart) (int, int, error) {
+	var prevTrigger string
+	var prevAuto, prevManual int
+	err := tx.QueryRowContext(ctx,
+		`SELECT triggered_by, auto_retry_used, manual_retry_count FROM stage_run
+		 WHERE work_item_id = ? AND stage = ? ORDER BY attempt DESC LIMIT 1`,
+		start.WorkItemID, string(start.Stage),
+	).Scan(&prevTrigger, &prevAuto, &prevManual)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("store: stage run counters: %w", err)
+	}
+	prevDelivery := prevTrigger
+	if i := strings.LastIndexByte(prevTrigger, '/'); i >= 0 {
+		prevDelivery = prevTrigger[i+1:]
+	}
+	switch {
+	case start.DeliveryID != "" && prevDelivery == start.DeliveryID:
+		return prevAuto + 1, prevManual, nil
+	case start.ManualTrigger:
+		return 0, prevManual + 1, nil
+	default:
+		return 0, prevManual, nil
+	}
+}
+
 func nextAttempt(ctx context.Context, tx *sql.Tx, workItemID string, stage Stage) (int, error) {
 	var last int
 	if err := tx.QueryRowContext(ctx,
@@ -83,9 +120,9 @@ func insertBlockedRun(ctx context.Context, tx *sql.Tx, block StageRunBlock) (int
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, triggered_by, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		block.WorkItemID, string(block.Stage), attempt, string(StageStateBlocked), string(block.Code), block.Detail, block.TriggeredBy, time.Now().Unix(),
+		`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, triggered_by, workspace_path, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		block.WorkItemID, string(block.Stage), attempt, string(StageStateBlocked), string(block.Code), block.Detail, block.TriggeredBy, block.WorkspacePath, time.Now().Unix(),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("store: blocked stage run insert: %w", err)

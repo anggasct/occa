@@ -99,6 +99,8 @@ func blockerCodeFor(reason string) (store.BlockerCode, bool) {
 	switch {
 	case strings.Contains(reason, " made no change"):
 		return store.BlockerAgentNoCommit, true
+	case strings.Contains(reason, notAutoRetryableMark):
+		return store.BlockerGateFailed, true
 	case strings.Contains(reason, " stopped on a provider limit"):
 		return store.BlockerProviderLimit, true
 	case strings.Contains(reason, " stopped on a denied permission"):
@@ -151,6 +153,8 @@ func (r *stageRecorder) start(ctx context.Context, ep config.EndpointConfig, wor
 		Stage:         stage,
 		TriggeredBy:   stageTriggerPrefix + stageRunKey(ep.Name, workCtx.DeliveryID),
 		WorkspacePath: workCtx.Worktree,
+		DeliveryID:    workCtx.DeliveryID,
+		ManualTrigger: isManualTriggerDelivery(workCtx.DeliveryID),
 	})
 	if err != nil {
 		r.warn("start", ep.Name, prKey, workCtx.DeliveryID, err)
@@ -215,6 +219,12 @@ func (r *stageRecorder) detach(key string) *stageAttempt {
 // With no attempt running the block fired before any run started, so the
 // blocked attempt is recorded at once.
 func (r *stageRecorder) block(ctx context.Context, prKey string, stage store.Stage, reason string) {
+	r.blockAt(ctx, prKey, stage, reason, "")
+}
+
+// blockAt is block for a reason about one worktree, whose path is kept on the
+// blocked attempt.
+func (r *stageRecorder) blockAt(ctx context.Context, prKey string, stage store.Stage, reason, workspacePath string) {
 	if r == nil {
 		return
 	}
@@ -242,10 +252,11 @@ func (r *stageRecorder) block(ctx context.Context, prKey string, stage store.Sta
 		r.warn("block", "", prKey, "", err)
 		return
 	}
-	if r.blockPending(ctx, store.StageRunBlock{WorkItemID: prKey, Stage: stage, Code: code, Detail: reason}) {
+	b := store.StageRunBlock{WorkItemID: prKey, Stage: stage, Code: code, Detail: reason, WorkspacePath: workspacePath}
+	if r.blockPending(ctx, b) {
 		return
 	}
-	if _, err := r.repo.StartBlockedRun(ctx, store.StageRunBlock{WorkItemID: prKey, Stage: stage, Code: code, Detail: reason}); err != nil {
+	if _, err := r.repo.StartBlockedRun(ctx, b); err != nil {
 		r.warn("block", "", prKey, "", err)
 	}
 }

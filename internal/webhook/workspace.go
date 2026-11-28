@@ -26,6 +26,26 @@ var (
 	ErrWorkspaceDirty       = errors.New("workspace dirty")
 )
 
+// WorkspacePathError carries the worktree a workspace error is about, so the
+// block it raises records the path instead of only quoting it in the reason.
+type WorkspacePathError struct {
+	Path string
+	Err  error
+}
+
+func (e *WorkspacePathError) Error() string { return e.Err.Error() }
+
+func (e *WorkspacePathError) Unwrap() error { return e.Err }
+
+// WorkspacePathOf returns the worktree a workspace error is about, or "".
+func WorkspacePathOf(err error) string {
+	var pathErr *WorkspacePathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Path
+	}
+	return ""
+}
+
 const workspaceFetchTimeout = 30 * time.Second
 
 func IsWorkspaceRetryable(err error) bool {
@@ -533,7 +553,7 @@ func (m *WorkspaceManager) reuseIsolated(ctx context.Context, root, target strin
 		return nil, fmt.Errorf("%w: inspect isolated workspace status: %v", ErrWorkspaceUnavailable, err)
 	}
 	if strings.TrimSpace(status) != "" {
-		return nil, fmt.Errorf("%w: isolated workspace %s has uncommitted changes", ErrWorkspaceDirty, target)
+		return nil, &WorkspacePathError{Path: target, Err: fmt.Errorf("%w: isolated workspace %s has uncommitted changes", ErrWorkspaceDirty, target)}
 	}
 
 	meta.DeliveryID = req.DeliveryID

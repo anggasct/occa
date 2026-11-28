@@ -40,9 +40,21 @@ provider state.
   block in the config tunes or disables it.
 - **PR actions from chat** — each PR card carries Merge, Review and
   Re-dispatch; a blocked PR says in plain words what happened and offers
-  Retry, Merge and Cancel. `/inbox` lists every PR that waits on you, with the
-  same buttons (they work on Telegram too), and the optional `webhooks.digest`
-  block posts a once-a-day summary (`/digest` shows it on demand).
+  Retry, Merge and Cancel. The same actions are typed commands inside the PR
+  thread: `/retry`, `/retry-with <provider/model>`, `/unblock`,
+  `/skip <reason>`, `/cancel`, `/recheck`, `/re-review`, `/fix-ci`,
+  `/fix-review`, `/rebind`, `/approve`, `/reject <reason>`,
+  `/clean <snapshot|discard> <reason>` and
+  `/merge-now <reason> <owner/repo>#<number>`. A command that overrides a
+  gate asks for its reason and writes it to the PR thread (and to GitHub for
+  a skip, a reject or a merge override). `/inbox` lists every PR that waits
+  on you, with the same buttons (they work on Telegram too), and the optional
+  `webhooks.digest` block posts a once-a-day summary (`/digest` shows it on
+  demand).
+- **Operator control API** — with a token in the optional `web:` block
+  (`web.token`, or `OCCA_WEB_TOKEN`) occa also serves the same actions over
+  HTTP on a loopback listener: a bearer token for scripts, or a one-time
+  pairing for a browser session. Without a token nothing listens.
 - **Deterministic lane steps** — occa merges in code (approved on the head,
   checks green, GitHub mergeable; one `gh pr merge --match-head-commit`, no
   agent turn; there is no merge prompt), writes the post-merge summary itself
@@ -53,9 +65,10 @@ provider state.
   approval may carry over (`stale_approval_paths`); with `auto_fix.conflict` a
   conflicting approved PR starts the conflict fix.
 - **A review is a posted review** — a review run that ends without a review on
-  GitHub from occa's account (and without answering `SKIP`) fails, is retried
-  once with a fresh session, then blocks the PR; it does not count as a review
-  of the head, so a re-review of that head runs.
+  GitHub from occa's account (and without answering `SKIP`) fails and is
+  retried twice, resuming the session with a correction prompt, before the PR
+  blocks; it does not count as a review of the head, so a re-review of that
+  head runs.
 - **Blocked PRs talk back** — a push to a blocked PR unblocks it (except the
   auto-fix storm cap) and says so in the thread; a re-review request on a
   blocked PR gets one line naming the block and the buttons. PR threads,
