@@ -16,24 +16,11 @@ import (
 	"github.com/anggasct/occa/internal/store"
 )
 
-var operatorCommandNames = map[string]bool{
-	"queue":      true,
-	"retry":      true,
-	"retry-with": true,
-	"unblock":    true,
-	"skip":       true,
-	"cancel":     true,
-	"stop":       true,
-	"recheck":    true,
-	"re-review":  true,
-	"fix-ci":     true,
-	"fix-review": true,
-	"rebind":     true,
-	"merge-now":  true,
-	"approve":    true,
-	"reject":     true,
-	"clean":      true,
-	"status":     true,
+// isOperatorCommand reports whether name is a command of the PR-thread
+// operator surface: the two read-only ones, or a chat command of the action
+// catalog.
+func isOperatorCommand(name string) bool {
+	return name == "queue" || name == "status" || actionChatCommands[name] != ""
 }
 
 func parseOperatorCommand(text string) (name, arg string, ok bool) {
@@ -46,7 +33,7 @@ func parseOperatorCommand(text string) (name, arg string, ok bool) {
 		return "", "", false
 	}
 	name = strings.ToLower(parts[0])
-	if !operatorCommandNames[name] {
+	if !isOperatorCommand(name) {
 		return "", "", false
 	}
 	if len(parts) > 1 {
@@ -64,7 +51,7 @@ func (s *Server) operatorAllowed(platform, userID string) bool {
 
 func (s *Server) HandleOperatorCommand(ctx context.Context, msg channel.IncomingMessage, name, arg string) (string, bool, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if !operatorCommandNames[name] {
+	if !isOperatorCommand(name) {
 		return "", false, nil
 	}
 	prKey, inThread := s.tasks.PRKeyForThread(msg.ThreadID)
@@ -103,12 +90,15 @@ func (s *Server) fireChatAction(ctx context.Context, msg channel.IncomingMessage
 	arg = strings.TrimSpace(arg)
 	fields := strings.Fields(arg)
 	_, want, _ := splitPRKey(prKey)
-	if len(fields) > 0 && action != ActionMergeNow {
-		if first := strings.TrimPrefix(fields[0], "#"); first == want {
-			fields = fields[1:]
-			arg = strings.Join(fields, " ")
-		} else if _, err := strconv.Atoi(first); err == nil {
-			return fmt.Sprintf("This thread tracks %s — run the command there without arguments, or from that PR's thread.", prKey), true, nil
+	// A lone number names a PR: the thread's own one is accepted and dropped,
+	// another is a wrong thread. Anything else is a reason and stays as
+	// written, whichever character it starts with.
+	if len(fields) == 1 && action != ActionMergeNow {
+		if first := strings.TrimPrefix(fields[0], "#"); isNumber(first) {
+			if first != want {
+				return fmt.Sprintf("This thread tracks %s — run the command there without arguments, or from that PR's thread.", prKey), true, nil
+			}
+			fields, arg = nil, ""
 		}
 	}
 	req := FireActionRequest{WorkItemID: prKey, Action: action, Surface: "chat"}
@@ -116,9 +106,11 @@ func (s *Server) fireChatAction(ctx context.Context, msg channel.IncomingMessage
 	case ActionRetryWith:
 		req.Params = map[string]string{"profile": arg}
 	case ActionMergeNow:
-		if len(fields) > 0 {
-			req.Confirm = fields[0]
-			req.Reason = strings.Join(fields[1:], " ")
+		// The typed confirmation is the closing token; what comes before it
+		// is the reason.
+		if len(fields) > 1 {
+			req.Confirm = fields[len(fields)-1]
+			req.Reason = strings.Join(fields[:len(fields)-1], " ")
 		}
 	case ActionCleanWorkspace:
 		if len(fields) > 0 {
@@ -136,6 +128,11 @@ func (s *Server) fireChatAction(ctx context.Context, msg channel.IncomingMessage
 		return "⚠️ " + out.Error(), true, nil
 	}
 	return "⚙️ " + out.Sentence, true, nil
+}
+
+func isNumber(text string) bool {
+	_, err := strconv.Atoi(text)
+	return err == nil
 }
 
 func (s *Server) operatorRow(ctx context.Context, prKey string) (*store.PRRun, error) {

@@ -52,10 +52,7 @@ const actionActorOwner = "owner"
 
 const actionDeliveryPrefix = "action-"
 
-// stageStallThreshold derives the read-time "stalled" state of a running
-// stage: the executor heartbeats once a second, so a minute of silence means
-// the run's owner is gone and the row is stale.
-const stageStallThreshold = time.Minute
+const inboxDefaultLimit = 50
 
 type FireActionRequest struct {
 	WorkItemID     string
@@ -185,6 +182,12 @@ type actionView struct {
 	prRow    *store.PRRun
 	busy     prDispatchBusy
 	reviewEp bool
+	// stallAfter is the relay stall freshness the server was configured with;
+	// zero derives no stall at all.
+	stallAfter time.Duration
+	// adopted is set while the item is only described in memory: the queue or
+	// the thread registry knows the PR, no stage run has recorded it yet.
+	adopted bool
 }
 
 func (v *actionView) prKey() string { return v.item.ID }
@@ -207,7 +210,7 @@ func (v *actionView) stalled() bool {
 	if v.latest == nil {
 		return false
 	}
-	return v.latest.Stalled(time.Now(), stageStallThreshold)
+	return v.latest.Stalled(time.Now(), v.stallAfter)
 }
 
 func (v *actionView) blocked() bool {
@@ -424,11 +427,16 @@ func isActionDelivery(deliveryID string) bool {
 	return strings.HasPrefix(deliveryID, actionDeliveryPrefix)
 }
 
+// buildActionView loads what an action is decided on and never writes. A PR
+// the queue or thread registry knows but no stage run has recorded yet is
+// described in memory and flagged adopted, so only an accepted action stores
+// it.
 func (s *Server) buildActionView(ctx context.Context, workItemID string) (*actionView, error) {
 	repo := s.actionRepo()
 	if repo == nil {
 		return nil, errors.New("stage store not configured")
 	}
+	v := &actionView{stallAfter: s.stallFreshness}
 	item, err := repo.GetWorkItem(ctx, workItemID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -438,8 +446,9 @@ func (s *Server) buildActionView(ctx context.Context, workItemID string) (*actio
 		if err != nil || item == nil {
 			return nil, err
 		}
+		v.adopted = true
 	}
-	v := &actionView{item: item}
+	v.item = item
 	v.runs, err = repo.ListRuns(ctx, workItemID)
 	if err != nil {
 		return nil, err
@@ -452,19 +461,25 @@ func (s *Server) buildActionView(ctx context.Context, workItemID string) (*actio
 	if err != nil {
 		return nil, err
 	}
-	if s.prQueues != nil {
-		if row, err := s.prQueues.Get(ctx, workItemID); err == nil {
-			v.prRow = row
-		}
-	}
-	v.busy = s.prDispatchState(workItemID)
-	_, v.reviewEp = s.reviewEndpointForPR(workItemID)
+	s.decorateActionView(ctx, v)
 	return v, nil
 }
 
-// adoptWorkItem creates the work item for a PR the queue or thread registry
-// knows but no stage run has started for yet — the same upsert a first run
-// would write.
+// decorateActionView adds the live queue state an action's legality reads.
+func (s *Server) decorateActionView(ctx context.Context, v *actionView) {
+	v.stallAfter = s.stallFreshness
+	if s.prQueues != nil {
+		if row, err := s.prQueues.Get(ctx, v.prKey()); err == nil {
+			v.prRow = row
+		}
+	}
+	v.busy = s.prDispatchState(v.prKey())
+	_, v.reviewEp = s.reviewEndpointForPR(v.prKey())
+}
+
+// adoptWorkItem describes, in memory, the work item of a PR the queue or
+// thread registry knows but no stage run has recorded yet — the row a first
+// run would write.
 func (s *Server) adoptWorkItem(ctx context.Context, prKey string) (*store.WorkItem, error) {
 	known := false
 	if s.prQueues != nil {
@@ -488,11 +503,7 @@ func (s *Server) adoptWorkItem(ctx context.Context, prKey string) (*store.WorkIt
 	if err != nil {
 		return nil, nil
 	}
-	item := &store.WorkItem{ID: prKey, Repo: normalizeRepoKey(repo), Number: n, Kind: store.WorkItemPullRequest}
-	if err := s.actionRepo().UpsertWorkItem(ctx, *item); err != nil {
-		return nil, err
-	}
-	return s.actionRepo().GetWorkItem(ctx, prKey)
+	return &store.WorkItem{ID: prKey, Repo: normalizeRepoKey(repo), Number: n, Kind: store.WorkItemPullRequest, State: store.WorkItemOpen}, nil
 }
 
 func (s *Server) legalActions(v *actionView) []string {
@@ -503,6 +514,44 @@ func (s *Server) legalActions(v *actionView) []string {
 		}
 	}
 	return out
+}
+
+// blockerPrimaryAction is the one action each blocker asks for. The inbox
+// offers it only while it is legal, and otherwise names the first legal
+// action of a row that waits on an operator; a row that is simply running
+// offers none.
+var blockerPrimaryAction = map[store.BlockerCode]string{
+	store.BlockerWorkspaceDirty:    ActionCleanWorkspace,
+	store.BlockerGitHubUnreachable: ActionRecheck,
+	store.BlockerBindingMissing:    ActionRebind,
+	store.BlockerCIRed:             ActionFixCI,
+	store.BlockerMergeStarved:      ActionMergeNow,
+}
+
+func (s *Server) primaryAction(v *actionView) string {
+	if want := blockerPrimaryAction[v.blocker()]; want != "" {
+		if spec, ok := actionSpecFor(want); ok {
+			if allowed, _ := spec.legal(v); allowed {
+				return want
+			}
+		}
+	}
+	if !waitsForOperator(v) {
+		return ""
+	}
+	if legal := s.legalActions(v); len(legal) > 0 {
+		return legal[0]
+	}
+	return ""
+}
+
+// waitsForOperator reports whether the item is stopped until a person acts.
+func waitsForOperator(v *actionView) bool {
+	switch v.state() {
+	case store.StageStateBlocked, store.StageStateFailed, store.StageStateCancelled, store.StageStateWaitingHuman:
+		return true
+	}
+	return v.stalled() || (v.prRow != nil && v.prRow.Status == store.PRStatusBlocked)
 }
 
 func normalizeActionParams(spec actionSpec, params map[string]string) (map[string]string, bool) {
@@ -526,6 +575,13 @@ func (s *Server) FireAction(ctx context.Context, actor string, req FireActionReq
 	req.Action = strings.TrimSpace(req.Action)
 	req.WorkItemID = strings.TrimSpace(req.WorkItemID)
 	req.Reason = strings.TrimSpace(req.Reason)
+
+	if req.Action == ActionReReview {
+		// One review per press on every surface: the queue check below and
+		// the enqueue in the effect must not interleave with another caller's.
+		s.reviewButtonMu.Lock()
+		defer s.reviewButtonMu.Unlock()
+	}
 
 	spec, ok := actionSpecFor(req.Action)
 	if !ok {
@@ -577,13 +633,19 @@ func (s *Server) FireAction(ctx context.Context, actor string, req FireActionReq
 		}
 	}
 	if len([]rune(req.Reason)) > maxActionReasonRunes {
-		return refuse(refusalReasonRequired, "The reason is too long — keep it under 500 characters.", "")
+		return refuse(refusalReasonRequired, "The reason is too long — keep it under "+strconv.Itoa(maxActionReasonRunes)+" characters.", "")
 	}
 	if spec.confirm && req.Confirm != v.item.ID {
 		return refuse(refusalConfirmMismatch, "Type "+v.item.ID+" to confirm "+req.Action+".", "")
 	}
 	if legal, sentence := spec.legal(v); !legal {
 		return refuse(refusalActionNotLegal, sentence, "")
+	}
+
+	if v.adopted {
+		if err := s.actionRepo().UpsertWorkItem(ctx, *v.item); err != nil {
+			return ActionOutcome{}, err
+		}
 	}
 
 	if req.IdempotencyKey == "" {
@@ -713,13 +775,15 @@ func actionThreadLine(action, actor, reason, tail string) string {
 	return line
 }
 
+// ListInbox returns one page of the ranked inbox. The cursor is the offset of
+// the page after this one, or "" on the last page.
 func (s *Server) ListInbox(ctx context.Context, repo string, limit int, cursor string) ([]InboxRow, string, error) {
 	repoStore := s.actionRepo()
 	if repoStore == nil {
 		return nil, "", errors.New("stage store not configured")
 	}
 	if limit <= 0 {
-		limit = 50
+		limit = inboxDefaultLimit
 	}
 	offset := 0
 	if cursor != "" {
@@ -729,94 +793,51 @@ func (s *Server) ListInbox(ctx context.Context, repo string, limit int, cursor s
 		}
 		offset = n
 	}
-	items, err := repoStore.ListOpenWorkItems(ctx, repo, limit+offset+1)
+	now := time.Now()
+	// One row past the page tells whether a next page exists.
+	entries, err := repoStore.ListInbox(ctx, repo, now, s.stallFreshness, limit+1, offset)
 	if err != nil {
 		return nil, "", err
 	}
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		ids = append(ids, it.ID)
-	}
-	latest, err := repoStore.ListLatestRuns(ctx, ids)
-	if err != nil {
-		return nil, "", err
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.Item.ID)
 	}
 	waiting, err := repoStore.CountWaitingInputs(ctx, ids)
 	if err != nil {
 		return nil, "", err
 	}
-	now := time.Now()
-	rows := make([]InboxRow, 0, len(items))
-	for _, it := range items {
+	rows := make([]InboxRow, 0, len(entries))
+	for _, e := range entries {
+		item, run := e.Item, e.Run
 		row := InboxRow{
-			WorkItemID:    it.ID,
-			Repo:          it.Repo,
-			Number:        it.Number,
-			WaitingInputs: waiting[it.ID],
+			WorkItemID:    item.ID,
+			Repo:          item.Repo,
+			Number:        item.Number,
+			AgeSeconds:    e.AgeSeconds,
+			WaitingInputs: waiting[item.ID],
 		}
-		if runs := latest[it.ID]; len(runs) > 0 {
-			var newest store.StageRun
-			for _, r := range runs {
-				if r.ID > newest.ID {
-					newest = r
-				}
-			}
-			row.Stage = string(newest.Stage)
-			row.Attempt = newest.Attempt
-			row.State = string(newest.State)
-			if newest.Stalled(now, stageStallThreshold) {
+		v := &actionView{item: &item, stallAfter: s.stallFreshness}
+		if run != nil {
+			latest := *run
+			v.latest, v.runs = &latest, []store.StageRun{latest}
+			row.Stage = string(latest.Stage)
+			row.Attempt = latest.Attempt
+			row.State = string(latest.State)
+			row.BlockerCode = string(latest.BlockerCode)
+			row.BlockerSentence = latest.BlockerDetail
+			if v.stalled() {
 				row.Derived = "stalled"
 			}
-			row.BlockerCode = string(newest.BlockerCode)
-			row.BlockerSentence = newest.BlockerDetail
-			row.AgeSeconds = now.Unix() - newest.StartedAt
-			v := &actionView{item: &it, latest: &newest, runs: runs}
-			if s.prQueues != nil {
-				if pr, perr := s.prQueues.Get(ctx, it.ID); perr == nil {
-					v.prRow = pr
-				}
-			}
-			v.busy = s.prDispatchState(it.ID)
-			_, v.reviewEp = s.reviewEndpointForPR(it.ID)
-			if acts := s.legalActions(v); len(acts) > 0 {
-				row.PrimaryAction = acts[0]
-			}
 		}
+		s.decorateActionView(ctx, v)
+		row.PrimaryAction = s.primaryAction(v)
 		rows = append(rows, row)
 	}
-	rank := func(state, derived string) int {
-		switch {
-		case state == string(store.StageStateBlocked):
-			return 0
-		case state == string(store.StageStateWaitingHuman):
-			return 1
-		case derived == "stalled":
-			return 2
-		case state == string(store.StageStateFailed):
-			return 3
-		case state == string(store.StageStateRunning), state == string(store.StageStatePending):
-			return 4
-		case state == string(store.StageStateWaitingExternal):
-			return 5
-		default:
-			return 6
-		}
-	}
-	slices.SortStableFunc(rows, func(a, b InboxRow) int {
-		ra, rb := rank(a.State, a.Derived), rank(b.State, b.Derived)
-		if ra != rb {
-			return ra - rb
-		}
-		return int(b.AgeSeconds - a.AgeSeconds)
-	})
 	next := ""
-	if len(rows) > offset+limit {
+	if len(rows) > limit {
 		next = strconv.Itoa(offset + limit)
-		rows = rows[offset : offset+limit]
-	} else if offset < len(rows) {
-		rows = rows[offset:]
-	} else {
-		rows = rows[:0]
+		rows = rows[:limit]
 	}
 	return rows, next, nil
 }
@@ -890,17 +911,17 @@ func (s *Server) GetActionOutcome(ctx context.Context, id int64) (*ActionOutcome
 	return &out, nil
 }
 
+// actionChatCommands maps each chat command to the catalog action it fires.
+// The router registers every key as a command too; its tests check the two
+// lists against each other.
 var actionChatCommands = map[string]string{
 	"retry":      ActionRetry,
 	"retry-with": ActionRetryWith,
 	"unblock":    ActionUnblock,
 	"cancel":     ActionStop,
-	"stop":       ActionStop,
 	"skip":       ActionSkipStage,
-	"skip-stage": ActionSkipStage,
 	"recheck":    ActionRecheck,
 	"re-review":  ActionReReview,
-	"rereview":   ActionReReview,
 	"fix-ci":     ActionFixCI,
 	"fix-review": ActionFixReview,
 	"rebind":     ActionRebind,
@@ -908,4 +929,21 @@ var actionChatCommands = map[string]string{
 	"approve":    ActionApprove,
 	"reject":     ActionReject,
 	"clean":      ActionCleanWorkspace,
+}
+
+// ChatActionCommands lists the chat commands that reach the action catalog,
+// sorted, so a chat front can register exactly those.
+func ChatActionCommands() []string {
+	out := make([]string, 0, len(actionChatCommands))
+	for name := range actionChatCommands {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ActionKnown reports whether name is a catalog action.
+func ActionKnown(name string) bool {
+	_, ok := actionSpecFor(name)
+	return ok
 }

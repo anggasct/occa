@@ -155,8 +155,7 @@ type StageRepo interface {
 	ListWaitingInputs(ctx context.Context, workItemID string) ([]StageInput, error)
 	ListExpiredInputs(ctx context.Context, cutoff int64, limit int) ([]StageInput, error)
 	SetInputState(ctx context.Context, inputID int64, state StageInputState) error
-	ListOpenWorkItems(ctx context.Context, repo string, limit int) ([]WorkItem, error)
-	ListLatestRuns(ctx context.Context, workItemIDs []string) (map[string][]StageRun, error)
+	ListInbox(ctx context.Context, repo string, now time.Time, stallAfter time.Duration, limit, offset int) ([]InboxEntry, error)
 	CountWaitingInputs(ctx context.Context, workItemIDs []string) (map[string]int, error)
 	RecordAction(ctx context.Context, req ActionRequest) (ActionRequest, bool, error)
 	GetAction(ctx context.Context, id int64) (*ActionRequest, error)

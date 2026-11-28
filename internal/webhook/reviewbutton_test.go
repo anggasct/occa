@@ -122,7 +122,7 @@ func wantNote(t *testing.T, h *reviewButtonHarness, want string) {
 	}
 }
 
-// AC-04 end to end, then AC-21: the review runs once, posts in the PR thread,
+// The review runs once, posts in the PR thread,
 // and a press on the same head afterwards queues a fresh operator re-review —
 // same-head dedupe applies to GitHub events, not to the operator.
 func TestReviewButtonQueuesAgainOnSameHead(t *testing.T) {
@@ -229,7 +229,7 @@ func TestReviewButtonQueuesBehindFix(t *testing.T) {
 	}
 }
 
-// AC-21 with a parked dispatcher: a reviewed head no longer refuses — the
+// With a parked dispatcher: a reviewed head no longer refuses — the
 // operator press is the escape hatch and queues a fresh review.
 func TestReviewButtonQueuesOnReviewedHead(t *testing.T) {
 	h := newReviewButtonHarness(t)

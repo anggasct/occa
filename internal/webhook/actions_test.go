@@ -52,7 +52,7 @@ func listActions(t *testing.T, st *store.SQLiteStore) []store.ActionRequest {
 	return rows
 }
 
-// AC-08: every validation refusal — missing reason, bad confirm, illegal
+// Every validation refusal — missing reason, bad confirm, illegal
 // state, unknown action, unknown item — writes zero action_request rows.
 func TestFireActionRefusalsWriteNoRows(t *testing.T) {
 	srv, st, _ := operatorTestServer(t, func(_, _ string) bool { return true })
@@ -141,7 +141,7 @@ func TestFireActionRetryReasonCap(t *testing.T) {
 	}
 }
 
-// AC-09: the same idempotency key replays the recorded outcome — same
+// The same idempotency key replays the recorded outcome — same
 // action_id, no second row, and the effect never fires twice.
 func TestFireActionIdempotentReplay(t *testing.T) {
 	srv, st, _ := operatorTestServer(t, func(_, _ string) bool { return true })
@@ -167,7 +167,7 @@ func TestFireActionIdempotentReplay(t *testing.T) {
 	}
 }
 
-// AC-10: a retry fires a fresh attempt n+1 and leaves attempt n untouched.
+// A retry fires a fresh attempt n+1 and leaves attempt n untouched.
 func TestFireActionRetryCreatesNextAttempt(t *testing.T) {
 	srv, st, _ := operatorTestServer(t, func(_, _ string) bool { return true })
 	ctx := context.Background()
@@ -284,7 +284,7 @@ func TestFireActionThreadLine(t *testing.T) {
 	t.Fatalf("thread lines = %q, want one containing %q", lines, want)
 }
 
-// AC-16: every chat command and its API call share the same validation —
+// Every chat command and its API call share the same validation —
 // identical accepted/refused outcome and identical sentence.
 func TestChatActionParity(t *testing.T) {
 	cases := []struct {
@@ -347,7 +347,7 @@ func TestChatActionParity(t *testing.T) {
 	}
 }
 
-// AC-21 (event side): a GitHub review event for a head the operator just
+// A GitHub review event for a head the operator just
 // re-reviewed is still deduped against the recorded review key.
 func TestOperatorReviewKeyDedupesGitHubEvent(t *testing.T) {
 	rec := newPRRecorder("thread-pr", nil)

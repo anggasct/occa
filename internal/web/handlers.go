@@ -1,21 +1,21 @@
 package web
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
-	"unicode/utf8"
 
 	"github.com/anggasct/occa/internal/webhook"
 )
 
 const (
 	maxBodyBytes      = 65536
-	maxReasonRunes    = 500
 	defaultInboxLimit = 50
 	maxInboxLimit     = 200
 )
@@ -24,23 +24,6 @@ var (
 	errBodyTooLarge  = errors.New("web: request body too large")
 	errBodyMalformed = errors.New("web: request body malformed")
 )
-
-var legalActions = map[string]struct{}{
-	webhook.ActionRetry:          {},
-	webhook.ActionRetryWith:      {},
-	webhook.ActionCleanWorkspace: {},
-	webhook.ActionUnblock:        {},
-	webhook.ActionApprove:        {},
-	webhook.ActionReject:         {},
-	webhook.ActionSkipStage:      {},
-	webhook.ActionStop:           {},
-	webhook.ActionRecheck:        {},
-	webhook.ActionReReview:       {},
-	webhook.ActionFixCI:          {},
-	webhook.ActionFixReview:      {},
-	webhook.ActionRebind:         {},
-	webhook.ActionMergeNow:       {},
-}
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.resolveAuth(r); !ok {
@@ -137,7 +120,7 @@ func (s *Server) handleFireAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
-	if _, legal := legalActions[action]; !legal {
+	if !webhook.ActionKnown(action) {
 		writeError(w, http.StatusNotFound, "action_unknown", "Action not found.", "")
 		return
 	}
@@ -152,11 +135,12 @@ func (s *Server) handleFireAction(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err)
 		return
 	}
-	if utf8.RuneCountInString(body.Reason) > maxReasonRunes {
-		writeError(w, http.StatusUnprocessableEntity, "params_invalid", "Reason must be 500 characters or fewer.", "")
-		return
-	}
-	outcome, err := s.control.FireAction(r.Context(), "owner", webhook.FireActionRequest{
+	// The action outlives the request: a client that disconnects mid-effect
+	// must not cancel it half-applied, since a replayed key would then answer
+	// with an accepted action that never ran.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), actionTimeout)
+	defer cancel()
+	outcome, err := s.control.FireAction(ctx, "owner", webhook.FireActionRequest{
 		WorkItemID:     workItemID,
 		Action:         action,
 		Reason:         body.Reason,
@@ -185,6 +169,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	var body pairRequest
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeBodyError(w, err)
+		return
+	}
+	// Pairing is the one route a caller reaches before it is authorized, so
+	// guesses are counted per client.
+	if allowed, retryAfter := s.limiter.allow("pair:"+clientHost(r), pairLimitPerClient); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many pairing attempts — wait a moment.", "")
 		return
 	}
 	if s.token == "" || subtle.ConstantTimeCompare([]byte(body.Code), []byte(s.token)) != 1 {
@@ -216,6 +207,16 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		OK bool `json:"ok"`
 	}{OK: true})
+}
+
+// clientHost is the address a request came from. Behind a reverse proxy every
+// caller shares one bucket.
+func clientHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func refusalStatus(code string) int {

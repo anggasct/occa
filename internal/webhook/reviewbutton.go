@@ -47,8 +47,6 @@ func (s *Server) requestReview(ctx context.Context, msg channel.IncomingMessage,
 	if !known || strings.TrimSpace(prKey) == "" {
 		return "no_pr", fmt.Sprintf("No open PR for %s#%s yet.", repo, branch)
 	}
-	s.reviewButtonMu.Lock()
-	defer s.reviewButtonMu.Unlock()
 	out, err := s.FireAction(ctx, msg.Platform+":"+msg.UserID, FireActionRequest{
 		WorkItemID: prKey,
 		Action:     ActionReReview,

@@ -126,7 +126,7 @@ func TestReviewedSince(t *testing.T) {
 	}
 }
 
-// IMP-116 AC-02/AC-03: a review lane run that posts nothing is retried twice,
+// A review lane run that posts nothing is retried twice,
 // then blocks with the plain copy; the failed delivery is no dedupe hit.
 func TestReviewNotPostedRetriesThenBlocks(t *testing.T) {
 	rec := newPRRecorder("thread-pr", nil)

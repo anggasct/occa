@@ -17,16 +17,31 @@ type blockCopy struct {
 }
 
 var (
-	reasonKindRe    = regexp.MustCompile(`^(\S+) (?:made no change|stopped on a denied permission|stopped on a provider limit|could not get its worktree|exhausted after)`)
-	reasonRetriesRe = regexp.MustCompile(`exhausted after (\d+)/\d+ retries \(([^)]*)\)`)
-	reasonStormRe   = regexp.MustCompile(`\((\d+) auto-fix runs in 24h\)`)
+	reasonKindRe     = regexp.MustCompile(`^(\S+) (?:made no change|stopped on a denied permission|stopped on a provider limit|could not get its worktree|exhausted after)`)
+	reasonRetriesRe  = regexp.MustCompile(`exhausted after (\d+)/\d+ retries \(([^)]*)\)`)
+	reasonNotRetryRe = regexp.MustCompile(`^(\S+) stopped on (.+?) — not auto-retryable`)
+	reasonStormRe    = regexp.MustCompile(`\((\d+) auto-fix runs in 24h\)`)
 )
+
+// notAutoRetryableMark ends the block reason of a failure class that is never
+// retried on its own.
+const notAutoRetryableMark = " — not auto-retryable, operator action required"
+
+// notAutoRetryableReason is the block reason for a failure occa does not
+// retry by itself; kind is the lane and label the failure class label.
+func notAutoRetryableReason(kind, label string) string {
+	return kind + " stopped on " + label + notAutoRetryableMark
+}
 
 // plainFailureClass words a failure class label for the operator.
 func plainFailureClass(label string) string {
 	switch strings.TrimSpace(label) {
 	case "provider stall":
 		return "the model stopped responding"
+	case "timeout":
+		return "the run ran out of time"
+	case "transport error":
+		return "a checkout or network read failed"
 	case "build/test failure":
 		return "build or tests failed"
 	case "no work in lease":
@@ -65,6 +80,12 @@ func describeBlock(reason string) blockCopy {
 		kind = m[1]
 	}
 	detail := reasonDetail(reason)
+	if m := reasonNotRetryRe.FindStringSubmatch(reason); m != nil {
+		return blockCopy{
+			Headline: "The " + m[1] + " run stopped: " + plainFailureClass(m[2]) + " — occa does not retry this on its own.",
+			Next:     "Read the last run above and fix the cause, then press Retry.",
+		}
+	}
 	switch {
 	case strings.Contains(reason, " made no change"):
 		c := blockCopy{

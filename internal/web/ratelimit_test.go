@@ -83,3 +83,50 @@ func TestRateLimitReadsUnlimited(t *testing.T) {
 		}
 	}
 }
+
+func TestPairRateLimitedPerClient(t *testing.T) {
+	s := newTestServer(&fakeControl{})
+	for i := 0; i < pairLimitPerClient; i++ {
+		rec := doReq(t, s, "POST", "/api/v1/pair", `{"code":"wrong"}`, nil)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status %d", i, rec.Code)
+		}
+	}
+	rec := doReq(t, s, "POST", "/api/v1/pair", `{"code":"wrong"}`, nil)
+	if rec.Code != http.StatusTooManyRequests || errorCode(t, rec) != "rate_limited" {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if ra, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || ra < 1 || ra > 60 {
+		t.Fatalf("Retry-After %q", rec.Header().Get("Retry-After"))
+	}
+	// A limited client cannot pair even with the right code.
+	if rec := doReq(t, s, "POST", "/api/v1/pair", `{"code":"secret-token"}`, nil); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("limited client paired: status %d", rec.Code)
+	}
+	now := time.Now()
+	s.limiter.now = func() time.Time { return now.Add(rateWindow + time.Second) }
+	if rec := doReq(t, s, "POST", "/api/v1/pair", `{"code":"secret-token"}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("still limited after the window: status %d", rec.Code)
+	}
+}
+
+func TestRateLimiterDropsIdleKeys(t *testing.T) {
+	l := newRateLimiter()
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	for i := 0; i < rateKeyCap+20; i++ {
+		if ok, _ := l.allow("item:old-"+strconv.Itoa(i), actionLimitPerItem); !ok {
+			t.Fatalf("fresh key %d limited", i)
+		}
+	}
+	now = now.Add(rateWindow + time.Second)
+	if ok, _ := l.allow("item:new", actionLimitPerItem); !ok {
+		t.Fatal("new key limited")
+	}
+	l.mu.Lock()
+	size := len(l.hits)
+	l.mu.Unlock()
+	if size != 1 {
+		t.Fatalf("limiter keeps %d keys after a sweep past the cap, want 1", size)
+	}
+}

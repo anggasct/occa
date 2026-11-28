@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/occa/internal/config"
@@ -114,6 +115,11 @@ func (s *Server) runCodeMerge(ctx context.Context, ep config.EndpointConfig, wor
 	}
 	if hasOverride {
 		workCtx.AgentReply = fmt.Sprintf("merged by occa (%s) at %s — operator override: %s", method, shortRevision(facts.HeadSHA), override)
+		// The override reason belongs on the PR itself, not only in the
+		// chat thread and the log.
+		if n, err := strconv.Atoi(strings.TrimSpace(number)); err == nil {
+			s.commentOnPR(ctx, repo, n, "⚙️ Merged by occa — operator override · reason: "+strconv.Quote(override))
+		}
 	} else {
 		workCtx.AgentReply = fmt.Sprintf("merged by occa (%s) at %s", method, shortRevision(facts.HeadSHA))
 	}

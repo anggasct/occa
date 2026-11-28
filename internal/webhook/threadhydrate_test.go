@@ -148,7 +148,7 @@ func TestNewHeadUnblocksBlockedPR(t *testing.T) {
 	}
 }
 
-// IMP-117 AC-03: a re-review request on a blocked PR is kept as a blocked
+// A re-review request on a blocked PR is kept as a blocked
 // input with one line in the thread saying why and what to press.
 func TestBlockedPRAnswersReReviewRequest(t *testing.T) {
 	_, st, url, lines := blockedPRServer(t, "fix made no change — operator action required: nothing to do")

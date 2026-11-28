@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -301,14 +302,15 @@ func TestFireActionBodyValidation(t *testing.T) {
 		}
 	}
 
-	longReason := `{"reason":"` + strings.Repeat("x", 501) + `"}`
-	rec := doReq(t, newSrv(), "POST", target, longReason, bearerHeaders())
-	if rec.Code != http.StatusUnprocessableEntity || errorCode(t, rec) != "params_invalid" {
-		t.Fatalf("long reason: status %d body %s", rec.Code, rec.Body.String())
+	// The reason limit is the catalog's rule, so the handler passes the reason
+	// on untouched and lets the catalog refuse it with its one sentence.
+	fc := &fakeControl{fireOutcome: webhook.ActionOutcome{Accepted: true}}
+	longRec := doReq(t, newTestServer(fc), "POST", target, `{"reason":"`+strings.Repeat("x", 501)+`"}`, bearerHeaders())
+	if longRec.Code != http.StatusAccepted || len(fc.fireCalls) != 1 || len(fc.fireCalls[0].Reason) != 501 {
+		t.Fatalf("long reason: status %d calls %+v", longRec.Code, fc.fireCalls)
 	}
 
-	fc := &fakeControl{fireOutcome: webhook.ActionOutcome{Accepted: true}}
-	s := newTestServer(fc)
+	s := newTestServer(&fakeControl{fireOutcome: webhook.ActionOutcome{Accepted: true}})
 	req := httptest.NewRequest("POST", target, strings.NewReader(`{}`))
 	req.ContentLength = maxBodyBytes + 1
 	req.Header.Set("Authorization", "Bearer secret-token")
@@ -323,6 +325,40 @@ func TestFireActionEmptyBodyAllowed(t *testing.T) {
 	fc := &fakeControl{fireOutcome: webhook.ActionOutcome{Accepted: true}}
 	s := newTestServer(fc)
 	rec := doReq(t, s, "POST", "/api/v1/work-items/o%2Fr%231/actions/recheck", "", bearerHeaders())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// cancelOnFireControl cancels the request's parent context while the action
+// is being fired and reports whether the action's own context survived.
+type cancelOnFireControl struct {
+	fakeControl
+	cancel       context.CancelFunc
+	ctxErrAtFire error
+}
+
+func (c *cancelOnFireControl) FireAction(ctx context.Context, actor string, req webhook.FireActionRequest) (webhook.ActionOutcome, error) {
+	c.cancel()
+	c.ctxErrAtFire = ctx.Err()
+	return webhook.ActionOutcome{Accepted: true}, nil
+}
+
+func TestFireActionOutlivesTheRequest(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fc := &cancelOnFireControl{cancel: cancel}
+	s := New("127.0.0.1:0", "secret-token", fc)
+	req := httptest.NewRequest("POST", "/api/v1/work-items/o%2Fr%231/actions/retry", strings.NewReader(`{}`)).WithContext(parent)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(rec, req)
+	if parent.Err() == nil {
+		t.Fatal("the request context was not cancelled; the test proves nothing")
+	}
+	if fc.ctxErrAtFire != nil {
+		t.Fatalf("action context ended with the request: %v", fc.ctxErrAtFire)
+	}
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}

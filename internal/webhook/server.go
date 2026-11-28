@@ -2536,9 +2536,9 @@ func (s *Server) executeDeliveryWithFix(ep config.EndpointConfig, body []byte, i
 	if stringValue(envelope["event_type"]) == "issue_comment" && stringValue(envelope["comment_trigger"]) != "" {
 		triggerPrefix = reviewDedupePrefix(envelope)
 	}
-	// Operator-fired reviews (op-retry, control-plane actions) still record
-	// the head key so later GitHub events dedupe against them, but are never
-	// refused as duplicates themselves (AC-21).
+	// An operator-fired review (op-retry, control-plane action) still records
+	// the head key so later GitHub events dedupe against it, but is never
+	// refused as a duplicate itself: asking again is the operator's call.
 	if reviewKey != "" && id != 0 && !isOperatorRetryDelivery(deliveryID) && !isActionDelivery(deliveryID) && !s.releasedFromBlock(workCtx.PRKey, ep.Name, deliveryID) {
 		prior, err := s.deliveries.FindReviewDuplicate(context.Background(), ep.Name, reviewKey, id, s.reviewDedupeCutoff())
 		if err != nil {

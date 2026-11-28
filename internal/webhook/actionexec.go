@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -314,7 +316,7 @@ func (s *Server) effectRebind(ctx context.Context, _ FireActionRequest, v *actio
 	if strings.TrimSpace(binding.ThreadID) == "" {
 		return "", fmt.Errorf("no thread found for %s — post a card first", prKey)
 	}
-	if s.prQueues != nil {
+	if v.prRow != nil && v.prRow.Status == store.PRStatusBlocked {
 		if err := s.prQueues.Unblock(ctx, prKey); err != nil {
 			return "", err
 		}
@@ -337,13 +339,21 @@ func (s *Server) effectMergeNow(ctx context.Context, req FireActionRequest, v *a
 
 func (s *Server) effectCleanWorkspace(ctx context.Context, req FireActionRequest, v *actionView) (string, error) {
 	if v.latest == nil || strings.TrimSpace(v.latest.WorkspacePath) == "" {
-		return "", fmt.Errorf("no recorded workspace for %s", v.prKey())
+		return "", refuseAction("No occa workspace is recorded for " + v.prKey() + " — clean the worktree named on the blocked card by hand, then press Retry.")
 	}
 	mode := strings.TrimSpace(req.Params["mode"])
 	if mode == "" {
 		mode = "snapshot"
 	}
+	if mode != "snapshot" && mode != "discard" {
+		return "", refuseAction("clean_workspace takes mode snapshot or discard.")
+	}
 	wt := v.latest.WorkspacePath
+	// Only a worktree occa created is cleaned here: the recorded path is
+	// data, and a shared checkout may hold the operator's own work.
+	if _, err := readIsolatedMetadata(wt); err != nil {
+		return "", refuseAction("clean_workspace only cleans an occa-owned workspace — " + wt + " is not one; clean it by hand, then press Retry.")
+	}
 	switch mode {
 	case "snapshot":
 		if _, err := runGitIn(ctx, wt, "add", "-A"); err != nil {
@@ -359,10 +369,8 @@ func (s *Server) effectCleanWorkspace(ctx context.Context, req FireActionRequest
 		if _, err := runGitIn(ctx, wt, "clean", "-fd"); err != nil {
 			return "", fmt.Errorf("discard clean failed: %w", err)
 		}
-	default:
-		return "", fmt.Errorf("mode must be snapshot or discard")
 	}
-	if s.prQueues != nil {
+	if v.prRow != nil && v.prRow.Status == store.PRStatusBlocked {
 		if err := s.prQueues.Unblock(ctx, v.prKey()); err != nil {
 			return "", err
 		}
@@ -409,11 +417,17 @@ func (s *Server) notifyActionThread(ctx context.Context, prKey, line string) {
 	}
 }
 
+// commentOnPR mirrors an operator action on its PR. It runs outside any
+// checkout, like every gh call occa makes.
 func (s *Server) commentOnPR(ctx context.Context, repo string, number int, body string) {
 	if body = strings.TrimSpace(body); body == "" || number <= 0 {
 		return
 	}
-	if _, err := runGH(ctx, "pr", "comment", fmt.Sprint(number), "--repo", repo, "--body", body); err != nil {
+	runner := s.gh
+	if runner == nil {
+		runner = &defaultGHRunner{}
+	}
+	if _, err := runner.Run(ctx, os.TempDir(), "pr", "comment", strconv.Itoa(number), "--repo", repo, "--body", body); err != nil {
 		slog.Warn("action: pr comment failed", "repo", repo, "number", number, "error", err)
 	}
 }

@@ -14,6 +14,10 @@ import (
 	"github.com/anggasct/occa/internal/webhook"
 )
 
+// actionTimeout bounds one action's effect once it has outlived the request
+// that asked for it.
+const actionTimeout = 2 * time.Minute
+
 type Control interface {
 	FireAction(ctx context.Context, actor string, req webhook.FireActionRequest) (webhook.ActionOutcome, error)
 	ListInbox(ctx context.Context, repo string, limit int, cursor string) ([]webhook.InboxRow, string, error)

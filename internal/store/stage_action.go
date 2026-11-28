@@ -148,79 +148,162 @@ func (r *sqliteStageRepo) SetActionResult(ctx context.Context, id int64, result,
 	return nil
 }
 
-// ListLatestRuns returns the newest stage run per (work_item, stage) for the
-// given items — one query, no per-item round trips.
-func (r *sqliteStageRepo) ListLatestRuns(ctx context.Context, workItemIDs []string) (map[string][]StageRun, error) {
-	if len(workItemIDs) == 0 {
-		return map[string][]StageRun{}, nil
+// InboxEntry is one open work item with its newest stage run, in inbox order.
+type InboxEntry struct {
+	Item WorkItem
+	// Run is nil while the item has no stage run yet.
+	Run        *StageRun
+	AgeSeconds int64
+}
+
+// inboxRank orders the inbox: blocked, waiting for a person, stalled, failed,
+// running or pending, waiting on an external check, then everything else.
+// stallOn is 1 while a stale heartbeat may mark a run stalled.
+const inboxRank = `CASE
+	WHEN r.state = 'blocked' THEN 0
+	WHEN r.state = 'waiting_human' THEN 1
+	WHEN r.state = 'running' AND ? = 1 AND r.last_heartbeat_at < ? THEN 2
+	WHEN r.state = 'failed' THEN 3
+	WHEN r.state IN ('running', 'pending') THEN 4
+	WHEN r.state = 'waiting_external' THEN 5
+	ELSE 6 END`
+
+// inboxAge counts from started_at for a live run, from ended_at for a
+// terminal one, and from the row's creation before a run ever started.
+const inboxAge = `? - CASE
+	WHEN r.state IN ('done', 'failed', 'skipped', 'cancelled') AND r.ended_at > 0 THEN r.ended_at
+	WHEN r.started_at > 0 THEN r.started_at
+	WHEN r.id IS NOT NULL THEN r.created_at
+	ELSE w.created_at END`
+
+// ListInbox returns one page of open work items with their newest stage run,
+// ranked so the item that needs an operator comes first whatever its age.
+func (r *sqliteStageRepo) ListInbox(ctx context.Context, repo string, now time.Time, stallAfter time.Duration, limit, offset int) ([]InboxEntry, error) {
+	if limit <= 0 {
+		return nil, nil
 	}
-	marks := ""
-	args := make([]any, 0, len(workItemIDs))
-	for i, id := range workItemIDs {
-		if i > 0 {
-			marks += ","
-		}
-		marks += "?"
-		args = append(args, id)
+	where := `w.state = ?`
+	args := []any{now.Unix(), string(WorkItemOpen)}
+	if repo != "" {
+		where += ` AND w.repo = ?`
+		args = append(args, repo)
 	}
+	stallOn, heartbeatBefore := 0, int64(0)
+	if stallAfter > 0 {
+		stallOn = 1
+		heartbeatBefore = now.Add(-stallAfter).Unix()
+	}
+	args = append(args, stallOn, heartbeatBefore, now.Unix(), limit, offset)
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT `+stageRunColumns+` FROM stage_run s
-		 WHERE s.work_item_id IN (`+marks+`)
-		   AND s.id = (SELECT MAX(id) FROM stage_run WHERE work_item_id = s.work_item_id AND stage = s.stage)
-		 ORDER BY s.work_item_id, s.stage`, args...)
+		`SELECT w.id, r.id, `+inboxAge+`
+		 FROM work_item w
+		 LEFT JOIN stage_run r ON r.id = (SELECT MAX(id) FROM stage_run WHERE work_item_id = w.id)
+		 WHERE `+where+`
+		 ORDER BY `+inboxRank+`, `+inboxAge+` DESC, w.id
+		 LIMIT ? OFFSET ?`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: latest stage runs: %w", err)
+		return nil, fmt.Errorf("store: inbox page: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	out := map[string][]StageRun{}
+	var refs []inboxRef
 	for rows.Next() {
-		var s StageRun
-		var stage, state, code string
-		if err := rows.Scan(&s.ID, &s.WorkItemID, &stage, &s.Attempt, &state, &code, &s.BlockerDetail,
-			&s.StartedAt, &s.LastHeartbeatAt, &s.EndedAt, &s.AgentSessionID, &s.AgentPID, &s.WorkspacePath,
-			&s.ArtifactRef, &s.GateResult, &s.TriggeredBy, &s.AutoRetryUsed, &s.ManualRetryCount, &s.CreatedAt); err != nil {
-			return nil, fmt.Errorf("store: latest stage run scan: %w", err)
+		var rf inboxRef
+		var runID sql.NullInt64
+		if err := rows.Scan(&rf.itemID, &runID, &rf.age); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("store: inbox page scan: %w", err)
 		}
-		s.Stage, s.State, s.BlockerCode = Stage(stage), StageState(state), BlockerCode(code)
-		out[s.WorkItemID] = append(out[s.WorkItemID], s)
+		rf.runID = runID.Int64
+		refs = append(refs, rf)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: latest stage run rows: %w", err)
+		_ = rows.Close()
+		return nil, fmt.Errorf("store: inbox page rows: %w", err)
+	}
+	_ = rows.Close()
+
+	itemIDs := make([]string, 0, len(refs))
+	runIDs := make([]any, 0, len(refs))
+	for _, rf := range refs {
+		itemIDs = append(itemIDs, rf.itemID)
+		if rf.runID != 0 {
+			runIDs = append(runIDs, rf.runID)
+		}
+	}
+	items, err := r.workItemsByIDs(ctx, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	runs := map[int64]StageRun{}
+	if len(runIDs) > 0 {
+		marks, runArgs := inList(runIDs)
+		list, err := r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE id IN (`+marks+`)`, runArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range list {
+			runs[run.ID] = run
+		}
+	}
+	out := make([]InboxEntry, 0, len(refs))
+	for _, rf := range refs {
+		item, ok := items[rf.itemID]
+		if !ok {
+			continue
+		}
+		e := InboxEntry{Item: item, AgeSeconds: rf.age}
+		if run, ok := runs[rf.runID]; ok {
+			e.Run = &run
+		}
+		out = append(out, e)
 	}
 	return out, nil
 }
 
-// ListOpenWorkItems returns open work items, optionally filtered by repo.
-func (r *sqliteStageRepo) ListOpenWorkItems(ctx context.Context, repo string, limit int) ([]WorkItem, error) {
-	if limit <= 0 {
-		limit = 50
+type inboxRef struct {
+	itemID string
+	runID  int64
+	age    int64
+}
+
+func inList(values []any) (string, []any) {
+	marks := ""
+	for i := range values {
+		if i > 0 {
+			marks += ","
+		}
+		marks += "?"
 	}
-	args := []any{string(WorkItemOpen)}
-	query := `SELECT id, repo, number, kind, spec_ref, spec_sha, state, created_at, updated_at
-		 FROM work_item WHERE state = ?`
-	if repo != "" {
-		query += ` AND repo = ?`
-		args = append(args, repo)
+	return marks, values
+}
+
+func (r *sqliteStageRepo) workItemsByIDs(ctx context.Context, ids []string) (map[string]WorkItem, error) {
+	out := map[string]WorkItem{}
+	if len(ids) == 0 {
+		return out, nil
 	}
-	query += ` ORDER BY updated_at DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	values := make([]any, 0, len(ids))
+	for _, id := range ids {
+		values = append(values, id)
+	}
+	marks, args := inList(values)
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, repo, number, kind, spec_ref, spec_sha, state, created_at, updated_at
+		 FROM work_item WHERE id IN (`+marks+`)`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: open work items: %w", err)
+		return nil, fmt.Errorf("store: inbox items: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []WorkItem
 	for rows.Next() {
 		var w WorkItem
 		var kind, state string
 		if err := rows.Scan(&w.ID, &w.Repo, &w.Number, &kind, &w.SpecRef, &w.SpecSHA, &state, &w.CreatedAt, &w.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("store: open work item scan: %w", err)
+			return nil, fmt.Errorf("store: inbox item scan: %w", err)
 		}
 		w.Kind, w.State = WorkItemKind(kind), WorkItemState(state)
-		out = append(out, w)
+		out[w.ID] = w
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: open work item rows: %w", err)
+		return nil, fmt.Errorf("store: inbox item rows: %w", err)
 	}
 	return out, nil
 }

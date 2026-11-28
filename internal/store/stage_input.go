@@ -39,6 +39,9 @@ type StageRunBlock struct {
 	Code        BlockerCode
 	Detail      string
 	TriggeredBy string
+	// WorkspacePath is set when the block is about one worktree (a dirty
+	// checkout), so clean_workspace can name it without parsing the reason.
+	WorkspacePath string
 }
 
 func addStageInputPayload(_ *SQLiteStore, tx *sql.Tx) error {
@@ -117,9 +120,9 @@ func insertBlockedRun(ctx context.Context, tx *sql.Tx, block StageRunBlock) (int
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, triggered_by, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		block.WorkItemID, string(block.Stage), attempt, string(StageStateBlocked), string(block.Code), block.Detail, block.TriggeredBy, time.Now().Unix(),
+		`INSERT INTO stage_run (work_item_id, stage, attempt, state, blocker_code, blocker_detail, triggered_by, workspace_path, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		block.WorkItemID, string(block.Stage), attempt, string(StageStateBlocked), string(block.Code), block.Detail, block.TriggeredBy, block.WorkspacePath, time.Now().Unix(),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("store: blocked stage run insert: %w", err)
