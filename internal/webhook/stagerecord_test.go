@@ -339,6 +339,9 @@ func TestStageRunBlockedByRestart(t *testing.T) {
 		t.Fatalf("post: status %d", resp.StatusCode)
 	}
 	waitForDeliveryStatus(t, st, ep.Name, "del-rerun", store.WebhookStatusCompleted)
+	// The log capture is process-wide: a completion line still pending here
+	// would be captured by the next test.
+	waitForLog(t, logs, "webhook: delivery completed")
 	after := assertStageRuns(t, st, stagePR, []stageRunWant{
 		{store.StageReview, 1, store.StageStateBlocked, store.BlockerTimeout},
 		{store.StageReview, 2, store.StageStateDone, ""},
@@ -381,8 +384,16 @@ func TestStageRecordErrorLeavesDeliveryUnchanged(t *testing.T) {
 			if got := len(logs.all("stage: record failed")); (recording == "failing") != (got > 0) {
 				t.Fatalf("record failed logs = %d with recording %s", got, recording)
 			}
-			if len(logs.all("webhook: delivery completed")) != 1 {
-				t.Fatal("the delivery did not complete exactly once")
+			// The log capture is process-wide, so a delivery of an earlier
+			// test can complete inside it. Count this test's own delivery.
+			completed := 0
+			for _, rec := range logs.all("webhook: delivery completed") {
+				if rec.attrs["delivery_id"] == "del-unchanged" {
+					completed++
+				}
+			}
+			if completed != 1 {
+				t.Fatalf("delivery del-unchanged completed %d times, want exactly once", completed)
 			}
 		})
 	}
