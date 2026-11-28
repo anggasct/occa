@@ -505,11 +505,15 @@ func (s *Server) escalateBlockAt(ep config.EndpointConfig, prKey string, row *st
 		}
 		taskRepo, taskBranch = rec.Repo, rec.Branch
 	}
-	s.syncPhaseParent(ctx, ep, prKey, envelope, PhaseBlocked)
+	// The record says blocked already: both cards are written from it, with
+	// the lane beside the hold.
+	s.repaintPRParent(ctx, ep, prKey, envelope)
 	copyText := describeBlock(reason)
 	if threadID != "" {
+		view := s.surfaceLaneHeld(ctx, prKey, "")
 		s.ensureThreadStatus(ctx, ep.Platform, ep.ChannelID, threadID, repo, "", prKey, ThreadStatusUpdate{
-			Phase:  PhaseBlocked,
+			Phase:  view.phase(),
+			Lane:   view.lane,
 			Action: copyText.statusAction(),
 		})
 		threadLine := formatBlockedCopy(repo, prNumber, copyText, s.statusIcons, false)

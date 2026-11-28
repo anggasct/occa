@@ -107,14 +107,7 @@ func IsTerminalPhase(phase Phase) bool {
 }
 
 func FormatPhaseParent(repo, prNumber string, phase Phase, icons map[string]string) string {
-	head := strings.TrimSpace(repo)
-	if number := strings.TrimSpace(prNumber); number != "" {
-		if head != "" {
-			head += "#"
-		}
-		head += number
-	}
-	return PhaseIcon(phase, icons) + " " + head + " — " + string(phase)
+	return FormatSurfaceParent(repo, prNumber, viewOf(phase, ""), icons)
 }
 
 func NextStepForPhase(phase Phase) string {

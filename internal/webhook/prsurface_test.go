@@ -153,7 +153,7 @@ func surfaceEnvelope() WebhookEnvelope {
 
 // The parent stays one line: icon, PR, phase, then the run counters
 // (IMP-112) and the run age (IMP-085).
-var phaseParentPattern = regexp.MustCompile(`^(\S+) ([^#\s]+/[^#\s]+)#(\d+) — (queued|dispatch|review|fix|merge|merged|blocked|failed)( · \d+ runs?( · \d+ retry| · \d+ retries)?)?( · ⏱️ \d+m( · idle \d+m)?| · \d+m total)?$`)
+var phaseParentPattern = regexp.MustCompile(`^(\S+) ([^#\s]+/[^#\s]+)#(\d+) — (queued|dispatch|review|fix|merge|merged|blocked|failed)( · (blocked|failed))?( · \d+ runs?( · \d+ retry| · \d+ retries)?)?( · ⏱️ \d+m( · idle \d+m)?| · \d+m total)?$`)
 
 func TestPhaseParentIsOneLineForEveryPhase(t *testing.T) {
 	for _, phase := range KnownPhases {
@@ -507,6 +507,9 @@ func TestEscalationWithoutResolvableMentionStillPosts(t *testing.T) {
 	}
 }
 
+// A blocked parent keeps its lane beside the hold, stays frozen until the
+// operator acts, and shows the lane again the moment the block is lifted —
+// without waiting for a run.
 func TestBlockedParentLeavesBlockedAfterOperatorAction(t *testing.T) {
 	srv, st, rec := newSurfaceServer(t)
 	ep := srv.endpoints["/review"]
@@ -514,16 +517,17 @@ func TestBlockedParentLeavesBlockedAfterOperatorAction(t *testing.T) {
 	prKey := "acme/widget#181"
 	envelope := surfaceEnvelope()
 
-	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseBlocked)
-	if _, err := st.PRQueueRepo().EnsurePR(ctx, prKey, "thread-9", "parent-1"); err != nil {
-		t.Fatalf("ensure pr: %v", err)
-	}
-	if err := st.PRQueueRepo().SetBlocked(ctx, prKey, "retry exhausted"); err != nil {
-		t.Fatalf("block pr: %v", err)
+	seedBlockedRecord(t, srv, st, prKey, store.StageReview, "review exhausted after 2/2 retries (model error) — operator action required")
+	srv.repaintPRParent(ctx, ep, prKey, envelope)
+
+	// The queue row names the parent's home, so the card is edited in place.
+	_, edited, _, _ := rec.snapshot()
+	if len(edited) != 1 || edited[0].text != "\U0001F534 acme/widget#181 — review · blocked" {
+		t.Fatalf("a blocked parent must keep its lane: %+v", edited)
 	}
 
 	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseReview)
-	if _, edited, _, _ := rec.snapshot(); len(edited) != 0 {
+	if _, edited, _, _ := rec.snapshot(); len(edited) != 1 {
 		t.Fatalf("a blocked parent must stay frozen until the operator acts: %+v", edited)
 	}
 
@@ -531,16 +535,17 @@ func TestBlockedParentLeavesBlockedAfterOperatorAction(t *testing.T) {
 		t.Fatalf("operator cancel: %v", err)
 	}
 
+	_, edited, _, _ = rec.snapshot()
+	if len(edited) != 2 || edited[1].text != "\U0001F440 acme/widget#181 — review" {
+		t.Fatalf("the parent must show the lane again once the operator acted: %+v", edited)
+	}
+
 	srv.syncPhaseParent(ctx, ep, prKey, envelope, PhaseReview)
-	_, edited, _, _ := rec.snapshot()
-	if len(edited) != 1 {
-		t.Fatalf("the parent must be edited after the operator acted: %+v", edited)
+	if _, edited, _, _ := rec.snapshot(); len(edited) != 2 {
+		t.Fatalf("a write for the phase already shown must not edit again: %+v", edited)
 	}
-	if !strings.HasSuffix(edited[0].text, " — review") {
-		t.Errorf("parent %q must show the new phase", edited[0].text)
-	}
-	if !phaseParentPattern.MatchString(edited[0].text) {
-		t.Errorf("parent %q must match the one-line phase contract", edited[0].text)
+	if !phaseParentPattern.MatchString(edited[1].text) {
+		t.Errorf("parent %q must match the one-line phase contract", edited[1].text)
 	}
 }
 
@@ -1075,7 +1080,14 @@ func TestPrSurfaceReusesPersistedHomeAfterRestart(t *testing.T) {
 			if phase == PhaseMerged {
 				envelope = mergeSurfaceEnvelope()
 			}
-			srv.syncPhaseParent(ctx, ep, prKey, envelope, phase)
+			if phase == PhaseBlocked {
+				// No lane writes blocked: the record says it, and the parent is
+				// repainted from the record.
+				seedBlockedRecord(t, srv, st, prKey, store.StageReview, "review exhausted after 2/2 retries (model error) — operator action required")
+				srv.repaintPRParent(ctx, ep, prKey, envelope)
+			} else {
+				srv.syncPhaseParent(ctx, ep, prKey, envelope, phase)
+			}
 
 			sent, edited, _, _ := rec.snapshot()
 			if len(sent) != 0 {

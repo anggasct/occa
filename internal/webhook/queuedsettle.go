@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/anggasct/occa/internal/config"
-	"github.com/anggasct/occa/internal/store"
 )
 
 // queuedMark records which delivery moved a PR card to queued and what the
@@ -75,7 +74,8 @@ func (s *Server) settleQueuedAfterSkip(ep config.EndpointConfig, prKey, delivery
 	s.syncPhaseParent(context.Background(), ep, prKey, envelope, target)
 }
 
-// lastRunPhase is the phase of the PR's latest completed or failed delivery.
+// lastRunPhase is the lane of the PR's latest settled delivery. Whether that
+// lane reads as failed is the record's to say, not the delivery's.
 func (s *Server) lastRunPhase(prKey string) Phase {
 	if s.deliveries == nil {
 		return ""
@@ -84,26 +84,8 @@ func (s *Server) lastRunPhase(prKey string) Phase {
 	if err != nil || last == nil {
 		return ""
 	}
-	if last.Status == store.WebhookStatusFailed {
-		return PhaseFailed
-	}
 	if ep, ok := s.endpointsByName[last.Endpoint]; ok {
 		return PhaseForWorkflow(ep.Workflow)
 	}
 	return ""
-}
-
-// reopenFailedSurfaceForRun unfreezes a card left on failed when a new run of
-// the PR starts: a failed run is over, and the card must show the run that
-// replaced it. A blocked PR stays frozen until the operator acts.
-func (s *Server) reopenFailedSurfaceForRun(prKey string) {
-	if s.currentSurfacePhase(prKey) != PhaseFailed {
-		return
-	}
-	if s.prQueues != nil {
-		if row, err := s.prQueues.Get(context.Background(), prKey); err == nil && row != nil && row.Status == store.PRStatusBlocked {
-			return
-		}
-	}
-	s.reopenPRSurface(prKey)
 }

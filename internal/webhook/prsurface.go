@@ -20,7 +20,10 @@ const threadStatusPrefix = "📌 Status — "
 const escalationActionLine = "Action: /retry · /skip · /cancel"
 
 type ThreadStatusUpdate struct {
+	// Phase is the phase the line decides on: the hold when the record holds
+	// the lane. Lane is the lane shown beside that hold.
 	Phase   Phase
+	Lane    Phase
 	Waiting string
 	Next    string
 	Action  string
@@ -36,7 +39,13 @@ func appendStatusSegment(text, segment string) string {
 }
 
 func FormatThreadStatusLine(phase Phase, queued, waiting, next, action string, icons map[string]string) string {
-	parts := []string{PhaseIcon(phase, icons) + " " + string(phase)}
+	return FormatThreadStatusLineFor(viewOf(phase, ""), queued, waiting, next, action, icons)
+}
+
+// FormatThreadStatusLineFor is the state line of a thread for a surface view:
+// a held stage reads as the lane with the hold beside it.
+func FormatThreadStatusLineFor(v surfaceView, queued, waiting, next, action string, icons map[string]string) string {
+	parts := []string{v.head(icons)}
 	if value := strings.TrimSpace(queued); value != "" {
 		parts = append(parts, "queued: "+value)
 	}
@@ -347,8 +356,8 @@ func MergeGateAllows(queues store.PRQueueRepo, endpoints []config.EndpointConfig
 
 // phaseParentBase is the parent line before its run age: icon, PR, phase and
 // how many agent runs and retries the PR took.
-func (s *Server) phaseParentBase(ctx context.Context, repo, prNumber, prKey string, phase Phase) string {
-	base := FormatPhaseParent(repo, prNumber, phase, s.statusIcons)
+func (s *Server) phaseParentBase(ctx context.Context, repo, prNumber, prKey string, view surfaceView) string {
+	base := FormatSurfaceParent(repo, prNumber, view, s.statusIcons)
 	if s.deliveries == nil || strings.TrimSpace(prKey) == "" {
 		return base
 	}
@@ -395,7 +404,22 @@ func (s *Server) prSurfaceState(prKey string) (string, Phase, string, bool) {
 	return s.tasks.SurfaceState(prKey)
 }
 
-func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, prKey string, envelope WebhookEnvelope, phase Phase) (string, bool) {
+// syncPhaseParent writes the channel parent for a lane. The caller names the
+// lane; whether the parent also says blocked or failed is read from the
+// record, never passed in.
+func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, prKey string, envelope WebhookEnvelope, lane Phase) (string, bool) {
+	return s.writePRParent(ctx, ep, prKey, envelope, lane, false)
+}
+
+// repaintPRParent writes the channel parent from the record alone, whatever
+// the registry holds. The record changed under the operator's hands — a block
+// or its release — and the card must say so even where a lane write would be
+// refused as terminal.
+func (s *Server) repaintPRParent(ctx context.Context, ep config.EndpointConfig, prKey string, envelope WebhookEnvelope) (string, bool) {
+	return s.writePRParent(ctx, ep, prKey, envelope, "", true)
+}
+
+func (s *Server) writePRParent(ctx context.Context, ep config.EndpointConfig, prKey string, envelope WebhookEnvelope, lane Phase, repaint bool) (string, bool) {
 	if s == nil || strings.TrimSpace(prKey) == "" {
 		return "", false
 	}
@@ -413,13 +437,22 @@ func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, 
 		// PR already owns.
 		rootID, persistedThreadID = s.reusablePersistedParent(ctx, ep, prKey, envelope)
 	}
+	view := s.surfaceLaneHeld(ctx, prKey, lane)
+	phase := view.phase()
+	if phase == "" {
+		return rootID, false
+	}
 	if phase == PhaseMerged && previous != PhaseMerged && !mergeProof(envelope) {
 		slog.Info("webhook: merged phase refused (no merge proof)", "pr_key", prKey, "source", ep.Name)
 		return rootID, false
 	}
 	repaired := false
 	if known {
-		if previous == PhaseMerged {
+		if previous == PhaseMerged && repaint && phase != PhaseMerged {
+			// A merged surface is final: the record of a merged PR no longer moves it.
+			return rootID, false
+		}
+		if previous == PhaseMerged && !repaint {
 			if envelopeEvidence, contradicted := mergeContradiction(envelope); contradicted {
 				evidence, allowed := s.mergedRepairAllowed(ctx, prKey, envelopeEvidence)
 				if !allowed {
@@ -427,10 +460,11 @@ func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, 
 				}
 				s.reopenPRSurface(prKey)
 				slog.Info("webhook: surface merged repaired", "pr_key", prKey, "evidence", evidence)
-				phase = admissionPhase(ep.Workflow)
-				if phase == "" {
-					phase = PhaseQueued
+				lane = admissionPhase(ep.Workflow)
+				if lane == "" {
+					lane = PhaseQueued
 				}
+				view, phase = surfaceView{lane: lane}, lane
 				repaired = true
 			}
 		}
@@ -438,10 +472,10 @@ func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, 
 			if previous == phase {
 				return rootID, false
 			}
-			// A blocked or failed parent stays frozen until a retry is admitted.
-			// A merge is exempt: the operator can merge a blocked PR by hand and
-			// the surface must still report it.
-			if phase != PhaseMerged && IsTerminalPhase(previous) && !surfaceReopenedForRetry(s.tasks, prKey, previous) {
+			// A blocked or failed parent stays frozen until a retry is admitted
+			// or the record itself changes. A merge is exempt: the operator can
+			// merge a blocked PR by hand and the surface must still report it.
+			if !repaint && phase != PhaseMerged && IsTerminalPhase(previous) && !surfaceReopenedForRetry(s.tasks, prKey, previous) {
 				slog.Info("webhook: write refused, PR terminal",
 					"pr_key", prKey,
 					"surface", "parent",
@@ -483,7 +517,7 @@ func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, 
 			}
 		}
 	}
-	base := s.phaseParentBase(ctx, repo, prNumber, prKey, phase)
+	base := s.phaseParentBase(ctx, repo, prNumber, prKey, view)
 	text := appendStatusSegment(base, s.runAgeSegment(ctx, prKey, phase))
 	buttons := s.phaseParentButtons(ep, prKey, repo, branch, prURL, threadID)
 	if rootID == "" {
@@ -508,7 +542,8 @@ func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, 
 				PRURL:         prURL,
 				Branch:        branch,
 				ThreadID:      threadID,
-				Phase:         string(phase),
+				Phase:         string(view.lane),
+				Held:          string(view.held),
 			})
 			s.rememberParentBase(prKey, base, text, phase)
 		}
@@ -526,7 +561,8 @@ func (s *Server) syncPhaseParent(ctx context.Context, ep config.EndpointConfig, 
 		PRURL:         prURL,
 		Branch:        branch,
 		ThreadID:      threadID,
-		Phase:         string(phase),
+		Phase:         string(view.lane),
+		Held:          string(view.held),
 	})
 	s.tasks.ClearReopen(prKey)
 	s.rememberParentAge(prKey, base, text, phase)
@@ -617,8 +653,13 @@ func (s *Server) refreshPhaseParentButtons(ctx context.Context, ep config.Endpoi
 	if s == nil || s.tasks == nil || strings.TrimSpace(prKey) == "" {
 		return
 	}
-	rootID, phase, _, known := s.prSurfaceState(prKey)
-	if !known || rootID == "" || phase == "" {
+	rootID, _, _, known := s.prSurfaceState(prKey)
+	if !known || rootID == "" {
+		return
+	}
+	view := s.surfaceLaneHeld(ctx, prKey, "")
+	phase := view.phase()
+	if phase == "" {
 		return
 	}
 	detail, ok := s.tasks.SurfaceDetail(prKey)
@@ -643,7 +684,7 @@ func (s *Server) refreshPhaseParentButtons(ctx context.Context, ep config.Endpoi
 	if prURL == "" {
 		prURL = strings.TrimSpace(detail.PRURL)
 	}
-	base := s.phaseParentBase(ctx, repo, prNumber, prKey, phase)
+	base := s.phaseParentBase(ctx, repo, prNumber, prKey, view)
 	text := appendStatusSegment(base, s.runAgeSegment(ctx, prKey, phase))
 	buttons := s.phaseParentButtons(ep, prKey, repo, branch, prURL, threadID)
 	healedRoot, err := s.editPRParent(ctx, ep, prKey, rootID, text, buttons, false)
@@ -659,7 +700,8 @@ func (s *Server) refreshPhaseParentButtons(ctx context.Context, ep config.Endpoi
 		PRURL:         prURL,
 		Branch:        branch,
 		ThreadID:      threadID,
-		Phase:         string(phase),
+		Phase:         string(view.lane),
+		Held:          string(view.held),
 	})
 	s.rememberParentAge(prKey, base, text, phase)
 	slog.Info("webhook: phase parent buttons refreshed", "pr_key", prKey, "phase", string(phase))
@@ -673,18 +715,20 @@ func (s *Server) ensureThreadStatus(ctx context.Context, platform, channelID, th
 	if queued == "" && strings.TrimSpace(prKey) != "" {
 		queued = s.queueSnapshot(ctx, prKey)
 	}
-	base := FormatThreadStatusLine(update.Phase, queued, update.Waiting, update.Next, update.Action, s.statusIcons)
-	text := appendStatusSegment(base, s.runAgeSegment(ctx, prKey, update.Phase))
+	view := viewOf(update.Phase, update.Lane)
+	phase := view.phase()
+	base := FormatThreadStatusLineFor(view, queued, update.Waiting, update.Next, update.Action, s.statusIcons)
+	text := appendStatusSegment(base, s.runAgeSegment(ctx, prKey, phase))
 	target := threadTargetFor(platform, channelID, threadID)
 	if strings.TrimSpace(target) == "" {
 		return ""
 	}
-	writer := s.threadStatusWriter(ctx, platform, target, update.Phase)
+	writer := s.threadStatusWriter(ctx, platform, target, phase)
 	msgID := writer.Write(target, threadID, repo, branch, prKey, text)
 	if msgID != "" {
-		s.rememberThreadAge(prKey, base, text, update.Phase)
+		s.rememberThreadAge(prKey, base, text, phase)
 	} else {
-		s.rememberThreadBase(prKey, base, text, update.Phase)
+		s.rememberThreadBase(prKey, base, text, phase)
 	}
 	if strings.TrimSpace(prKey) != "" && s.prQueues != nil {
 		if err := s.prQueues.UpdateThreadStatus(ctx, prKey, base, msgID); err != nil {
@@ -752,13 +796,6 @@ func SurfaceFrozen(tasks *TaskThreadRegistry, prKey string, phase Phase) bool {
 		return false
 	}
 	return true
-}
-
-func surfaceReopenedForRetry(tasks *TaskThreadRegistry, prKey string, phase Phase) bool {
-	if phase != PhaseBlocked && phase != PhaseFailed {
-		return false
-	}
-	return tasks.SurfaceReopened(prKey)
 }
 
 func (s *Server) escalateToChannel(ctx context.Context, ep config.EndpointConfig, text string) {

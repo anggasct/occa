@@ -182,13 +182,16 @@ type TaskThreadRecord struct {
 
 // SurfaceUpdate carries the state of a PR channel parent.
 type SurfaceUpdate struct {
-	RootMessageID   string
-	Repo            string
-	PRNumber        string
-	PRURL           string
-	Branch          string
-	ThreadID        string
+	RootMessageID string
+	Repo          string
+	PRNumber      string
+	PRURL         string
+	Branch        string
+	ThreadID      string
+	// Phase is the lane the parent shows. Held is why the record holds it
+	// (blocked or failed), empty while the lane moves.
 	Phase           string
+	Held            string
 	StatusMessageID string
 	Reopened        bool
 	LastWriteAt     time.Time
@@ -560,6 +563,7 @@ func (t *TaskThreadRegistry) SetSurface(prKey string, update SurfaceUpdate) Task
 		surface.ThreadID = threadID
 	}
 	surface.Phase = strings.TrimSpace(update.Phase)
+	surface.Held = strings.TrimSpace(update.Held)
 	if update.LastWriteAt.IsZero() {
 		surface.LastWriteAt = time.Now()
 	} else {
@@ -708,8 +712,40 @@ func (t *TaskThreadRegistry) SurfaceState(prKey string) (string, Phase, string, 
 	if !ok {
 		return "", "", "", false
 	}
-	phase, _ := ParsePhase(surface.Phase)
-	return strings.TrimSpace(surface.RootMessageID), phase, strings.TrimSpace(surface.PRNumber), true
+	lane, held := surfaceLaneOf(surface)
+	return strings.TrimSpace(surface.RootMessageID), effectivePhase(lane, held), strings.TrimSpace(surface.PRNumber), true
+}
+
+// SurfaceLane returns the lane a PR's parent shows and the hold beside it. A
+// surface that stores blocked or failed as its phase is one of the old
+// writes: it reads as that hold with no lane.
+func (t *TaskThreadRegistry) SurfaceLane(prKey string) (Phase, Phase) {
+	if t == nil || strings.TrimSpace(prKey) == "" {
+		return "", ""
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	lane, held := surfaceLaneOf(t.surfaces[strings.TrimSpace(prKey)])
+	return lane, held
+}
+
+func surfaceLaneOf(surface SurfaceUpdate) (Phase, Phase) {
+	lane, _ := ParsePhase(surface.Phase)
+	held, _ := ParsePhase(surface.Held)
+	if isHeld(lane) {
+		lane, held = "", lane
+	}
+	if lane == PhaseMerged {
+		held = ""
+	}
+	return lane, held
+}
+
+func effectivePhase(lane, held Phase) Phase {
+	if held != "" {
+		return held
+	}
+	return lane
 }
 
 func (t *TaskThreadRegistry) Snapshot() map[string]TaskThreadRecord {

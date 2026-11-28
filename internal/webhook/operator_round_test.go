@@ -360,7 +360,7 @@ func TestPhaseParentBaseCountsRuns(t *testing.T) {
 	srv, st, _ := operatorTestServer(t, nil)
 	ctx := context.Background()
 	repo := st.WebhookDeliveryRepo()
-	if got := srv.phaseParentBase(ctx, "acme/widget", "7", "acme/widget#7", PhaseReview); got != "👀 acme/widget#7 — review" {
+	if got := srv.phaseParentBase(ctx, "acme/widget", "7", "acme/widget#7", surfaceView{lane: PhaseReview}); got != "👀 acme/widget#7 — review" {
 		t.Fatalf("no runs → %q", got)
 	}
 	for i, id := range []string{"a", "b", "c"} {
@@ -374,7 +374,7 @@ func TestPhaseParentBaseCountsRuns(t *testing.T) {
 			}
 		}
 	}
-	got := srv.phaseParentBase(ctx, "acme/widget", "7", "acme/widget#7", PhaseReview)
+	got := srv.phaseParentBase(ctx, "acme/widget", "7", "acme/widget#7", surfaceView{lane: PhaseReview})
 	if got != "👀 acme/widget#7 — review · 3 runs · 1 retry" {
 		t.Fatalf("parent base = %q", got)
 	}
