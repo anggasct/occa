@@ -241,6 +241,10 @@ skills: # optional — per-repo SKILL.md packs injected once per session; absent
   global_dir: ~/.occa/skills # cross-repo skills; "" disables the global scope
   context_max_runes: 8000 # cap on the whole injected block
   skill_max_runes: 4000 # cap on one skill body; must not exceed context_max_runes
+workspace: # optional — retention of the checkouts occa creates for review snapshots; absent block = these defaults
+  review_ttl: 2h # a snapshot no stage run owns is swept this long after it was last touched
+  keep_failed_ttl: 24h # a snapshot of a run that ended failed, blocked, cancelled or skipped is kept this long for inspection
+  min_free_disk: 5GB # a worktree is not created below this free space; the run is blocked quota_exceeded (0 disables)
 web: # optional operator control API — absent block = disabled
   bind: 127.0.0.1:8790 # loopback-only listen address (must stay loopback)
   token: "" # bearer token for API clients (or OCCA_WEB_TOKEN); required when the block is present

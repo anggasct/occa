@@ -18,16 +18,17 @@ import (
 )
 
 type Config struct {
-	AdminID  string
-	Agent    AgentConfig    `yaml:"agent"`
-	Database DatabaseConfig `yaml:"database"`
-	Discord  DiscordConfig  `yaml:"discord"`
-	Telegram TelegramConfig `yaml:"telegram"`
-	Logging  LoggingConfig  `yaml:"logging"`
-	Runtime  RuntimeConfig  `yaml:"runtime"`
-	Webhooks WebhookConfig  `yaml:"webhooks"`
-	Web      WebConfig      `yaml:"web"`
-	Skills   SkillsConfig   `yaml:"-"`
+	AdminID   string
+	Agent     AgentConfig     `yaml:"agent"`
+	Database  DatabaseConfig  `yaml:"database"`
+	Discord   DiscordConfig   `yaml:"discord"`
+	Telegram  TelegramConfig  `yaml:"telegram"`
+	Logging   LoggingConfig   `yaml:"logging"`
+	Runtime   RuntimeConfig   `yaml:"runtime"`
+	Webhooks  WebhookConfig   `yaml:"webhooks"`
+	Web       WebConfig       `yaml:"web"`
+	Workspace WorkspaceConfig `yaml:"workspace"`
+	Skills    SkillsConfig    `yaml:"-"`
 }
 
 type AgentConfig struct {
@@ -82,6 +83,57 @@ type WebConfig struct {
 
 func (w WebConfig) Enabled() bool {
 	return strings.TrimSpace(w.Token) != ""
+}
+
+type WorkspaceConfig struct {
+	ReviewTTL     time.Duration `yaml:"review_ttl"`
+	KeepFailedTTL time.Duration `yaml:"keep_failed_ttl"`
+	MinFreeDisk   *diskFloor    `yaml:"min_free_disk"`
+}
+
+type diskFloor int64
+
+func (f *diskFloor) UnmarshalYAML(node *yaml.Node) error {
+	var raw string
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	if strings.TrimSpace(raw) == "0" {
+		*f = 0
+		return nil
+	}
+	parsed, err := ParseByteSize(raw)
+	if err != nil {
+		return fmt.Errorf("workspace.min_free_disk: %w", err)
+	}
+	*f = diskFloor(parsed)
+	return nil
+}
+
+const (
+	DefaultWorkspaceReviewTTL     = 2 * time.Hour
+	DefaultWorkspaceKeepFailedTTL = 24 * time.Hour
+	DefaultWorkspaceMinFreeDisk   = 5 << 30
+)
+
+func (w WorkspaceConfig) EffectiveMinFreeDisk() int64 {
+	if w.MinFreeDisk == nil {
+		return DefaultWorkspaceMinFreeDisk
+	}
+	return int64(*w.MinFreeDisk)
+}
+
+func validateWorkspaceConfig(w WorkspaceConfig) (WorkspaceConfig, error) {
+	if w.ReviewTTL == 0 {
+		w.ReviewTTL = DefaultWorkspaceReviewTTL
+	}
+	if w.KeepFailedTTL == 0 {
+		w.KeepFailedTTL = DefaultWorkspaceKeepFailedTTL
+	}
+	if w.ReviewTTL < 0 || w.KeepFailedTTL < 0 {
+		return WorkspaceConfig{}, fmt.Errorf("config: workspace.review_ttl and workspace.keep_failed_ttl must not be negative")
+	}
+	return w, nil
 }
 
 type DispatchConfig struct {
@@ -301,10 +353,11 @@ type fileConfig struct {
 	Logging  struct {
 		Format string `yaml:"format"`
 	} `yaml:"logging"`
-	Runtime  RuntimeConfig `yaml:"runtime"`
-	Webhooks WebhookConfig `yaml:"webhooks"`
-	Web      WebConfig     `yaml:"web"`
-	Skills   fileSkills    `yaml:"skills"`
+	Runtime   RuntimeConfig   `yaml:"runtime"`
+	Webhooks  WebhookConfig   `yaml:"webhooks"`
+	Web       WebConfig       `yaml:"web"`
+	Workspace WorkspaceConfig `yaml:"workspace"`
+	Skills    fileSkills      `yaml:"skills"`
 }
 
 const defaultConfigTemplate = `agent:
@@ -585,6 +638,12 @@ func build(fc fileConfig, adminID, configDir string) (Config, error) {
 	}
 	fc.Webhooks.StatusIcons = mergeStatusIcons(fc.Webhooks.StatusIcons, fc.Webhooks.Defaults.StatusIcons)
 
+	workspace, err := validateWorkspaceConfig(fc.Workspace)
+	if err != nil {
+		return Config{}, err
+	}
+	fc.Workspace = workspace
+
 	if fc.Web.Enabled() {
 		if fc.Web.Bind == "" {
 			fc.Web.Bind = "127.0.0.1:8790"
@@ -749,14 +808,15 @@ func build(fc fileConfig, adminID, configDir string) (Config, error) {
 			DefaultWorkdir: workdir,
 			AutoInstall:    fc.Agent.AutoInstall,
 		},
-		Database: DatabaseConfig{Path: dbPath},
-		Discord:  DiscordConfig{AllowedSenderIDs: discordIDs},
-		Telegram: TelegramConfig{AllowedSenderIDs: telegramIDs},
-		Logging:  LoggingConfig{Format: fc.Logging.Format},
-		Runtime:  fc.Runtime,
-		Webhooks: fc.Webhooks,
-		Web:      fc.Web,
-		Skills:   skillsCfg,
+		Database:  DatabaseConfig{Path: dbPath},
+		Discord:   DiscordConfig{AllowedSenderIDs: discordIDs},
+		Telegram:  TelegramConfig{AllowedSenderIDs: telegramIDs},
+		Logging:   LoggingConfig{Format: fc.Logging.Format},
+		Runtime:   fc.Runtime,
+		Webhooks:  fc.Webhooks,
+		Web:       fc.Web,
+		Workspace: fc.Workspace,
+		Skills:    skillsCfg,
 	}, nil
 }
 
