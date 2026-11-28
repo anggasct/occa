@@ -161,6 +161,7 @@ type StageRepo interface {
 	CountWaitingInputs(ctx context.Context, workItemIDs []string) (map[string]int, error)
 	RecordAction(ctx context.Context, req ActionRequest) (ActionRequest, bool, error)
 	GetAction(ctx context.Context, id int64) (*ActionRequest, error)
+	GetActionByKey(ctx context.Context, key string) (*ActionRequest, error)
 	ListActions(ctx context.Context, workItemID string) ([]ActionRequest, error)
 	ListRecentActions(ctx context.Context, limit int) ([]ActionRequest, error)
 	ListRecentRuns(ctx context.Context, limit int) ([]StageRun, error)

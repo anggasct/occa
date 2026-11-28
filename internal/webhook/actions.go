@@ -669,6 +669,16 @@ func (s *Server) FireAction(ctx context.Context, actor string, req FireActionReq
 		}
 	}
 
+	if req.IdempotencyKey != "" {
+		stored, err := s.actionRepo().GetActionByKey(ctx, req.IdempotencyKey)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return ActionOutcome{}, err
+		}
+		if stored != nil && stored.WorkItemID == req.WorkItemID && stored.Action == req.Action {
+			return outcomeFromRecord(*stored), nil
+		}
+	}
+
 	if req.IdempotencyKey == "" {
 		req.IdempotencyKey = fmt.Sprintf("auto-%d", time.Now().UnixNano())
 	}

@@ -93,6 +93,10 @@ func (r *sqliteStageRepo) getActionByKey(ctx context.Context, key string) (*Acti
 	return &a, nil
 }
 
+func (r *sqliteStageRepo) GetActionByKey(ctx context.Context, key string) (*ActionRequest, error) {
+	return r.getActionByKey(ctx, key)
+}
+
 func (r *sqliteStageRepo) GetAction(ctx context.Context, id int64) (*ActionRequest, error) {
 	var a ActionRequest
 	err := r.db.QueryRowContext(ctx,
