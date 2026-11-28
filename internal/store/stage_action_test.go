@@ -68,6 +68,9 @@ func TestListInboxRanksAcrossEveryOpenItem(t *testing.T) {
 	if err := repo.SetWorkItemState(ctx, closed, WorkItemDone); err != nil {
 		t.Fatalf("close: %v", err)
 	}
+	// The reader's clock is taken once every row exists: a row stamped in a
+	// later second than an earlier clock would read as younger than zero.
+	now = time.Now()
 
 	entries, err := repo.ListInbox(ctx, "", now, 2*time.Minute, 3, 0)
 	if err != nil {
