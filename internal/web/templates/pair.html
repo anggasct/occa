@@ -1,0 +1,12 @@
+{{define "pair"}}{{template "head" .}}
+<div class="panel empty">
+<h1>Pair operator device</h1>
+<p>Enter the one-time pairing code from the operator terminal.</p>
+<form data-pair-form class="pairform">
+<label for="code">Pairing code</label>
+<input id="code" name="code" autocomplete="one-time-code" required>
+<p><button class="primary" type="submit">Pair</button></p>
+<div class="result" aria-live="polite"></div>
+</form>
+</div>
+{{template "foot" .}}{{end}}

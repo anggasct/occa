@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -163,6 +164,17 @@ type WorkItemDetailView struct {
 	Stages        []StageRunView
 	WaitingInputs []WaitingInputView
 	Actions       []string
+}
+
+type ActivityEntry struct {
+	At         int64
+	Kind       string
+	WorkItemID string
+	Stage      string
+	Action     string
+	Actor      string
+	State      string
+	Sentence   string
 }
 
 type actionSpec struct {
@@ -567,7 +579,16 @@ func normalizeActionParams(spec actionSpec, params map[string]string) (map[strin
 	return out, true
 }
 
-func (s *Server) FireAction(ctx context.Context, actor string, req FireActionRequest) (ActionOutcome, error) {
+func (s *Server) SetActionObserver(observer func(ActionOutcome)) {
+	s.actionObserver = observer
+}
+
+func (s *Server) FireAction(ctx context.Context, actor string, req FireActionRequest) (outcome ActionOutcome, err error) {
+	defer func() {
+		if err == nil && outcome.ActionID != 0 && s.actionObserver != nil {
+			s.actionObserver(outcome)
+		}
+	}()
 	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		actor = actionActorOwner
@@ -893,6 +914,54 @@ func (s *Server) GetWorkItemDetail(ctx context.Context, id string) (*WorkItemDet
 	}
 	detail.Actions = s.legalActions(v)
 	return detail, nil
+}
+
+func (s *Server) ListActivity(ctx context.Context, limit int) ([]ActivityEntry, error) {
+	repo := s.actionRepo()
+	if repo == nil {
+		return nil, errors.New("stage store not configured")
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+	actions, err := repo.ListRecentActions(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := repo.ListRecentRuns(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ActivityEntry, 0, len(actions)+len(runs))
+	for _, a := range actions {
+		out = append(out, ActivityEntry{
+			At: a.CreatedAt, Kind: "action", WorkItemID: a.WorkItemID,
+			Action: a.Action, Actor: a.Actor, State: a.Result, Sentence: a.Sentence,
+		})
+	}
+	for _, r := range runs {
+		at := r.StartedAt
+		if r.State.Terminal() && r.EndedAt > 0 {
+			at = r.EndedAt
+		}
+		if r.State == store.StageStateBlocked && r.EndedAt > 0 {
+			at = r.EndedAt
+		}
+		out = append(out, ActivityEntry{
+			At: at, Kind: "stage", WorkItemID: r.WorkItemID,
+			Stage: string(r.Stage), State: string(r.State), Sentence: r.BlockerDetail,
+		})
+	}
+	slices.SortFunc(out, func(a, b ActivityEntry) int {
+		if a.At != b.At {
+			return cmp.Compare(b.At, a.At)
+		}
+		return strings.Compare(b.WorkItemID, a.WorkItemID)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (s *Server) GetActionOutcome(ctx context.Context, id int64) (*ActionOutcome, error) {

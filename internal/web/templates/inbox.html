@@ -1,0 +1,15 @@
+{{define "inbox"}}{{template "head" .}}
+<h1>Needs you</h1>
+{{if .Rows}}<p class="muted">{{len .Rows}} open · {{.RunningCount}} running</p>{{else}}<p class="muted">Nothing needs you{{if .RunningCount}} · {{.RunningCount}} running{{end}}</p>{{end}}
+<div data-inbox-list>
+{{range .Rows}}
+<a class="row" data-row-id="{{.WorkItemID}}" href="/w/{{.WorkItemID | urlquery}}">
+  <div class="rowtop"><div>
+    <div class="title">{{.WorkItemID}} — {{.Title}}</div>
+    <div class="meta"><span>{{.Stage}} · try {{.Attempt}}</span><span class="{{.State | stateClass}}">{{.State}}</span><span data-age="{{.AgeSeconds}}">{{.AgeSeconds | age}}</span></div>
+  </div>{{if .PrimaryAction}}<span class="button primary">{{.PrimaryAction}}</span>{{end}}</div>
+  <div class="meta">{{if .BlockerSentence}}{{.BlockerSentence}}{{else if .Derived}}{{.Derived}}{{else}}{{.State}}{{end}}</div>
+</a>
+{{else}}<div class="panel empty">Nothing needs you</div>{{end}}
+</div>
+{{template "foot" .}}{{end}}

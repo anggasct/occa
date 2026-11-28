@@ -1,0 +1,12 @@
+{{define "board"}}{{template "head" .}}
+<h1>Board</h1>
+<div class="grid board">
+{{range .Board}}
+<section class="column"><h2>{{.Stage}}</h2>
+{{range .Rows}}
+<div class="card"><a href="/w/{{.WorkItemID | urlquery}}">{{.WorkItemID}}</a><div class="meta"><span class="{{.State | stateClass}}">{{.State}}</span><span>try {{.Attempt}}</span><span data-age="{{.AgeSeconds}}">{{.AgeSeconds | age}}</span></div></div>
+{{else}}<p class="muted">Empty</p>{{end}}
+</section>
+{{end}}
+</div>
+{{template "foot" .}}{{end}}

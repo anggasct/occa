@@ -682,6 +682,7 @@ func main() {
 
 	if cfg.Web.Enabled() && webhookSrv != nil {
 		webSrv := web.New(cfg.Web.Bind, cfg.Web.Token, webhookSrv)
+		webhookSrv.SetActionObserver(webSrv.PublishActionOutcome)
 		if err := webSrv.Start(ctx); err != nil {
 			slog.Error("failed to start web control server", "error", err)
 		} else {

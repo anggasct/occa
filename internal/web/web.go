@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,14 +24,18 @@ type Control interface {
 	ListInbox(ctx context.Context, repo string, limit int, cursor string) ([]webhook.InboxRow, string, error)
 	GetWorkItemDetail(ctx context.Context, id string) (*webhook.WorkItemDetailView, error)
 	GetActionOutcome(ctx context.Context, id int64) (*webhook.ActionOutcome, error)
+	ListActivity(ctx context.Context, limit int) ([]webhook.ActivityEntry, error)
 }
 
 type Server struct {
-	bind    string
-	token   string
-	control Control
-	httpSrv *http.Server
-	limiter *rateLimiter
+	bind      string
+	token     string
+	control   Control
+	httpSrv   *http.Server
+	limiter   *rateLimiter
+	templates *template.Template
+	events    *eventBroker
+	pollEvery time.Duration
 
 	listening atomic.Bool
 	addr      string
@@ -41,13 +46,22 @@ type Server struct {
 
 func New(bind, token string, control Control) *Server {
 	s := &Server{
-		bind:     bind,
-		token:    token,
-		control:  control,
-		limiter:  newRateLimiter(),
-		sessions: make(map[string]*session),
+		bind:      bind,
+		token:     token,
+		control:   control,
+		limiter:   newRateLimiter(),
+		sessions:  make(map[string]*session),
+		templates: parsePageTemplates(),
+		events:    newEventBroker(),
+		pollEvery: ssePollEvery,
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.handleInboxPage)
+	mux.HandleFunc("GET /w/{id}", s.handleWorkItemPage)
+	mux.HandleFunc("GET /board", s.handleBoardPage)
+	mux.HandleFunc("GET /activity", s.handleActivityPage)
+	mux.HandleFunc("GET /events", s.handleEvents)
+	mux.HandleFunc("GET /static/{file}", s.handleStatic)
 	mux.HandleFunc("GET /api/v1/inbox", s.handleInbox)
 	mux.HandleFunc("GET /api/v1/work-items/{id}", s.handleGetWorkItem)
 	mux.HandleFunc("POST /api/v1/work-items/{id}/actions/{action}", s.handleFireAction)
@@ -58,7 +72,7 @@ func New(bind, token string, control Control) *Server {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      5 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
 	return s
