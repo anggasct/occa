@@ -112,11 +112,12 @@ func TestWorkItemDetailReportsHowLongASnapshotIsKept(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start %s: %v", item, err)
 		}
-		if item == held {
+		switch item {
+		case held:
 			err = st.StageRepo().MarkBlocked(ctx, runID, store.BlockerTimeout, "app restarted")
-		} else if item == finished {
+		case finished:
 			err = st.StageRepo().EndRun(ctx, runID, store.StageStateDone, "")
-		} else {
+		default:
 			err = st.StageRepo().EndRun(ctx, runID, store.StageStateFailed, "model error")
 		}
 		if err != nil {

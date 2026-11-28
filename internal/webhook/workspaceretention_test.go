@@ -27,12 +27,6 @@ func (lookupFailer) ListRunsByWorkspace(context.Context, string) ([]store.StageR
 	return nil, errors.New("store down")
 }
 
-type lookupStub struct{ runs []store.StageRun }
-
-func (l lookupStub) ListRunsByWorkspace(context.Context, string) ([]store.StageRun, error) {
-	return l.runs, nil
-}
-
 func retentionHarness(t *testing.T, policy WorkspacePolicy) (*WorkspaceManager, store.StageRepo, string) {
 	t.Helper()
 	root := t.TempDir()

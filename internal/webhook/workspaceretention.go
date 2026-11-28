@@ -18,8 +18,8 @@ type stageRunLookup interface {
 	ListRunsByWorkspace(ctx context.Context, workspacePath string) ([]store.StageRun, error)
 }
 
-// Before PR #131 a review worktree was <branch slug>-<sha256>; the hash is
-// what keeps a mutable worktree of a branch named review-… out of the sweep.
+// An older resolver named review worktrees <branch slug>-<sha256>. The hash
+// is what keeps a mutable worktree of a branch named review-… out of the sweep.
 var legacyReviewWorktree = regexp.MustCompile(`^review-.+-[0-9a-f]{64}$`)
 
 func (m *WorkspaceManager) SetStageRuns(runs stageRunLookup) {
