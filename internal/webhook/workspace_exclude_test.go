@@ -61,7 +61,7 @@ func TestIsolatedLeaseExcludesWorkspaceDir(t *testing.T) {
 	rev := commitFile(t, root, "NOTES.md", "v1\n")
 	rev2 := commitFile(t, root, "NOTES.md", "v2\n")
 	_ = os.Remove(excludeFile(root))
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	runner := &countingRunner{inner: m.runner}
 	m.runner = runner
 
@@ -92,7 +92,7 @@ func TestIsolatedLeaseKeepsExistingExclude(t *testing.T) {
 	if err := os.WriteFile(excludeFile(root), []byte(want), 0644); err != nil {
 		t.Fatal(err)
 	}
-	isolatedLease(t, NewWorkspaceManagerWithTTL(time.Hour), root, rev)
+	isolatedLease(t, NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour}), root, rev)
 	got, _ := os.ReadFile(excludeFile(root))
 	if string(got) != want {
 		t.Fatalf("exclude changed:\n%q", got)
@@ -110,7 +110,7 @@ func TestWorkspaceExcludeUsesCommonDir(t *testing.T) {
 		t.Fatalf("worktree add: %v\n%s", err, out)
 	}
 	_ = os.Remove(excludeFile(primary))
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	if err := m.ensureWorkspaceExcluded(context.Background(), linked); err != nil {
 		t.Fatalf("ensureWorkspaceExcluded: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestIsolatedLeaseSurvivesExcludeFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(info) })
-	lease := isolatedLease(t, NewWorkspaceManagerWithTTL(time.Hour), root, rev)
+	lease := isolatedLease(t, NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour}), root, rev)
 	if lease == nil || lease.Path == "" {
 		t.Fatal("lease must still be granted")
 	}
@@ -149,7 +149,7 @@ func TestWorkspaceExcludeAppendsAfterNewline(t *testing.T) {
 	if err := os.WriteFile(excludeFile(root), []byte("*.log"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewWorkspaceManagerWithTTL(time.Hour).ensureWorkspaceExcluded(context.Background(), root); err != nil {
+	if err := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour}).ensureWorkspaceExcluded(context.Background(), root); err != nil {
 		t.Fatalf("ensureWorkspaceExcluded: %v", err)
 	}
 	got, _ := os.ReadFile(excludeFile(root))

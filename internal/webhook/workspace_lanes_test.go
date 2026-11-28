@@ -62,7 +62,7 @@ func mutableLease(t *testing.T, m *WorkspaceManager, root, branch, delivery stri
 
 func TestLaneWorkspacePolicies(t *testing.T) {
 	review, ok := lanePolicyForWorkflow("review")
-	if !ok || review.Type != config.WorkspaceTypeGit || review.Mode != config.WorkspaceModeIsolated || review.IsolatedTTL != 2*time.Hour || !review.RevisionKeyed {
+	if !ok || review.Type != config.WorkspaceTypeGit || review.Mode != config.WorkspaceModeIsolated || !review.RevisionKeyed {
 		t.Fatalf("review policy = %+v", review)
 	}
 	fix, ok := lanePolicyForWorkflow("fix")
@@ -97,24 +97,24 @@ func (r *recordingWorkspaceResolver) ResolveWorkspace(_ context.Context, req Wor
 
 func TestResolveWorkspaceAppliesLanePolicy(t *testing.T) {
 	tests := []struct {
-		name      string
-		workflow  string
-		workspace config.EndpointWorkspace
-		modeSet   bool
-		wantErr   bool
-		wantCalls int
-		wantMode  string
-		wantTTL   time.Duration
-		wantLane  string
+		name              string
+		workflow          string
+		workspace         config.EndpointWorkspace
+		modeSet           bool
+		wantErr           bool
+		wantCalls         int
+		wantMode          string
+		wantRevisionKeyed bool
+		wantLane          string
 	}{
 		{
-			name:      "review isolated at head",
-			workflow:  "review",
-			workspace: config.EndpointWorkspace{Type: config.WorkspaceTypeGit, Path: "/projects/occa", Mode: config.WorkspaceModeIsolated},
-			wantCalls: 1,
-			wantMode:  config.WorkspaceModeIsolated,
-			wantTTL:   2 * time.Hour,
-			wantLane:  "review",
+			name:              "review isolated at head",
+			workflow:          "review",
+			workspace:         config.EndpointWorkspace{Type: config.WorkspaceTypeGit, Path: "/projects/occa", Mode: config.WorkspaceModeIsolated},
+			wantCalls:         1,
+			wantMode:          config.WorkspaceModeIsolated,
+			wantRevisionKeyed: true,
+			wantLane:          "review",
 		},
 		{
 			name:      "review rejects a non-git workspace",
@@ -203,8 +203,8 @@ func TestResolveWorkspaceAppliesLanePolicy(t *testing.T) {
 			if lease == nil {
 				t.Fatal("expected a lease")
 			}
-			if resolver.last.Mode != tt.wantMode || resolver.last.TTL != tt.wantTTL || resolver.last.Lane != tt.wantLane {
-				t.Fatalf("request = %+v, want mode=%s ttl=%v lane=%s", resolver.last, tt.wantMode, tt.wantTTL, tt.wantLane)
+			if resolver.last.Mode != tt.wantMode || resolver.last.RevisionKeyed != tt.wantRevisionKeyed || resolver.last.Lane != tt.wantLane {
+				t.Fatalf("request = %+v, want mode=%s revision_keyed=%v lane=%s", resolver.last, tt.wantMode, tt.wantRevisionKeyed, tt.wantLane)
 			}
 		})
 	}
@@ -215,7 +215,7 @@ func TestWorkspaceFixLeaseChecksOutBranch(t *testing.T) {
 	initTestGitRepo(t, root)
 	runGit(t, root, "branch", "fix/test-lane")
 
-	lease := mutableLease(t, NewWorkspaceManager(), root, "fix/test-lane", "del-fix")
+	lease := mutableLease(t, NewWorkspaceManager(WorkspacePolicy{}), root, "fix/test-lane", "del-fix")
 	if want := filepath.Join(root, ".worktree", "fix-test-lane"); filepath.Clean(lease.Path) != filepath.Clean(want) {
 		t.Fatalf("fix lease path = %q, want %q", lease.Path, want)
 	}
@@ -252,7 +252,7 @@ func TestReviewCheckoutRecoversFromInvalidMetadata(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewWorkspaceManagerWithTTL(2 * time.Hour)
+			m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: 2 * time.Hour})
 			req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: head}, config.WorkspaceModeIsolated)
 			req.Path = root
 			req.DeliveryID = "del-first"
@@ -288,7 +288,7 @@ func TestReviewCheckoutRecoversFromInvalidMetadata(t *testing.T) {
 
 func TestFinalizeCommitsDirtyTreeAndPushes(t *testing.T) {
 	root, remote := initRepoWithBareRemote(t, "fix/test-lane")
-	lease := mutableLease(t, NewWorkspaceManager(), root, "fix/test-lane", "del-42")
+	lease := mutableLease(t, NewWorkspaceManager(WorkspacePolicy{}), root, "fix/test-lane", "del-42")
 	start := lease.StartRevision
 
 	if err := os.WriteFile(filepath.Join(lease.Path, "CHANGES.md"), []byte("work\n"), 0644); err != nil {
@@ -318,7 +318,7 @@ func TestFinalizeCommitsDirtyTreeAndPushes(t *testing.T) {
 
 func TestFinalizePushesAgentCommitWithoutExtraCommit(t *testing.T) {
 	root, remote := initRepoWithBareRemote(t, "fix/test-lane")
-	lease := mutableLease(t, NewWorkspaceManager(), root, "fix/test-lane", "del-43")
+	lease := mutableLease(t, NewWorkspaceManager(WorkspacePolicy{}), root, "fix/test-lane", "del-43")
 	start := lease.StartRevision
 
 	if err := os.WriteFile(filepath.Join(lease.Path, "CHANGES.md"), []byte("work\n"), 0644); err != nil {
@@ -348,7 +348,7 @@ func TestFinalizePushesAgentCommitWithoutExtraCommit(t *testing.T) {
 
 func TestFinalizeNoWorkFailsWithNoWorkClass(t *testing.T) {
 	root, _ := initRepoWithBareRemote(t, "fix/test-lane")
-	lease := mutableLease(t, NewWorkspaceManager(), root, "fix/test-lane", "del-44")
+	lease := mutableLease(t, NewWorkspaceManager(WorkspacePolicy{}), root, "fix/test-lane", "del-44")
 
 	_, err := lease.Finalize(context.Background(), "fix", "del-44")
 	if !errors.Is(err, errNoWorkInLease) {
@@ -371,7 +371,7 @@ func TestFinalizeNoWorkFailsWithNoWorkClass(t *testing.T) {
 
 func TestFinalizeSkipsReaderLanesAndFailedTurns(t *testing.T) {
 	root, _ := initRepoWithBareRemote(t, "fix/test-lane")
-	lease := mutableLease(t, NewWorkspaceManager(), root, "fix/test-lane", "del-45")
+	lease := mutableLease(t, NewWorkspaceManager(WorkspacePolicy{}), root, "fix/test-lane", "del-45")
 
 	if _, err := lease.Finalize(context.Background(), "review", "del-45"); err != nil {
 		t.Fatalf("review finalize must be a no-op: %v", err)
@@ -466,7 +466,7 @@ func TestWorkspaceBindingMismatchLogsAndUsesLease(t *testing.T) {
 	req.DeliveryID = "del-binding"
 	req.Lane = "fix"
 	req.BindingWorktree = filepath.Join(root, ".worktree", "some-other-lane")
-	lease, err := NewWorkspaceManager().ResolveWorkspace(context.Background(), req)
+	lease, err := NewWorkspaceManager(WorkspacePolicy{}).ResolveWorkspace(context.Background(), req)
 	if err != nil {
 		t.Fatalf("ResolveWorkspace: %v", err)
 	}
@@ -540,7 +540,7 @@ func runFixLane(t *testing.T, mergedDuringRun bool, act func(workCtx *WebhookWor
 	srv := New(cfg, exec, st.WebhookDeliveryRepo())
 	srv.SetChannelStore(st.ChannelRepo())
 	srv.SetPRQueueRepo(st.PRQueueRepo())
-	srv.SetWorkspaceResolver(NewWorkspaceManager())
+	srv.SetWorkspaceResolver(NewWorkspaceManager(WorkspacePolicy{}))
 	srv.SetPRStateResolver(func(ctx context.Context, repo, number string) (string, error) {
 		if merged.Load() {
 			return PRStateMerged, nil

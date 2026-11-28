@@ -63,6 +63,7 @@ func (s *Server) reconcileOnce(ctx context.Context) {
 	s.drainSpool(ctx)
 	s.sweepStaleReceipts(ctx)
 	s.sweepPendingRuns(ctx)
+	s.sweepWorkspaces(ctx)
 	s.expireBlockedInputs(ctx, time.Now())
 	if s.prQueues == nil {
 		return

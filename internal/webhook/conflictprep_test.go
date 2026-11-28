@@ -54,7 +54,7 @@ func conflictCheckout(t *testing.T, conflicting bool) (string, *WorkspaceLease) 
 	runGit(t, clone, "clone", "-q", "-b", "feat/x", remote, ".")
 	gitIdentity(t, clone)
 	head := runGit(t, clone, "rev-parse", "HEAD")
-	return clone, &WorkspaceLease{manager: NewWorkspaceManager(), Path: clone, Mode: config.WorkspaceModeMutable, Branch: "feat/x", StartRevision: head}
+	return clone, &WorkspaceLease{manager: NewWorkspaceManager(WorkspacePolicy{}), Path: clone, Mode: config.WorkspaceModeMutable, Branch: "feat/x", StartRevision: head}
 }
 
 func conflictPrep(t *testing.T, lease *WorkspaceLease, base string) (bool, WebhookEnvelope, *WebhookWorkContext) {

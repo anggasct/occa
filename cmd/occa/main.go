@@ -592,7 +592,12 @@ func main() {
 			}
 			return errors.New("channel adapter unavailable")
 		})
-		webhookSrv.SetWorkspaceResolver(webhook.NewWorkspaceManagerWithTTL(cfg.Webhooks.Runtime.IsolatedWorkspaceTTL))
+		webhookSrv.SetWorkspaceResolver(webhook.NewWorkspaceManager(webhook.WorkspacePolicy{
+			IsolatedTTL:   cfg.Webhooks.Runtime.IsolatedWorkspaceTTL,
+			ReviewTTL:     cfg.Workspace.ReviewTTL,
+			KeepFailedTTL: cfg.Workspace.KeepFailedTTL,
+			MinFreeDisk:   cfg.Workspace.EffectiveMinFreeDisk(),
+		}))
 		webhookSrv.SetSessionStore(db.SessionRepo())
 		webhookSrv.SetSessionRowStore(db.SessionRepo())
 		webhookSrv.SetProcessAlive(process.Alive)

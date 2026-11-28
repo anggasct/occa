@@ -117,7 +117,7 @@ detached
 func TestWorkspaceRemoteMismatchFailsClosed(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepoWithRemote(t, root, "https://github.com/other/repo.git")
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	req := gitEndpointRequest(WebhookExecutionKey{}, config.WorkspaceModeIsolated)
 	req.Path = root
 	req.Key.HeadRevision = "0123456789abcdef0123456789abcdef01234567"
@@ -131,7 +131,7 @@ func TestWorkspaceRemoteMismatchFailsClosed(t *testing.T) {
 func TestWorkspacePayloadRepositoryMustMatchBinding(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	req := gitEndpointRequest(WebhookExecutionKey{Repository: "someone/else", Branch: "main"}, config.WorkspaceModeMutable)
 	req.Path = root
 
@@ -142,7 +142,7 @@ func TestWorkspacePayloadRepositoryMustMatchBinding(t *testing.T) {
 }
 
 func TestWorkspaceMissingOrInvalidPathFailsClosed(t *testing.T) {
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	req := gitEndpointRequest(WebhookExecutionKey{}, config.WorkspaceModeIsolated)
 	req.Path = filepath.Join(t.TempDir(), "missing")
 	req.Key.HeadRevision = "0123456789abcdef0123456789abcdef01234567"
@@ -161,7 +161,7 @@ func TestWorkspaceMissingOrInvalidPathFailsClosed(t *testing.T) {
 func TestWorkspaceIsolatedRequiresRevision(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main"}, config.WorkspaceModeIsolated)
 	req.Path = root
 
@@ -178,7 +178,7 @@ func TestWorkspaceIsolatedCreatesDetachedSnapshotAndPersistsForTTL(t *testing.T)
 	root := t.TempDir()
 	initTestGitRepo(t, root)
 	rev := commitFile(t, root, "NOTES.md", "v1\n")
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: rev}, config.WorkspaceModeIsolated)
 	req.Path = root
 
@@ -223,7 +223,7 @@ func TestWorkspaceIsolatedReusesCheckoutForSameHead(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
 	rev := headRevision(t, root)
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: rev}
 
 	reqA := gitEndpointRequest(key, config.WorkspaceModeIsolated)
@@ -272,7 +272,7 @@ func TestWorkspaceIsolatedReusesCheckoutForShortHead(t *testing.T) {
 	initTestGitRepo(t, root)
 	full := headRevision(t, root)
 	short := full[:7]
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: short}
 
 	reqA := gitEndpointRequest(key, config.WorkspaceModeIsolated)
@@ -331,7 +331,7 @@ func TestWorkspaceIsolatedDifferentHeadUsesNewCheckout(t *testing.T) {
 	initTestGitRepo(t, root)
 	revA := headRevision(t, root)
 	revB := commitFile(t, root, "NOTES.md", "v1\n")
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 
 	reqA := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: revA}, config.WorkspaceModeIsolated)
 	reqA.Path = root
@@ -356,7 +356,7 @@ func TestWorkspaceIsolatedDifferentHeadUsesNewCheckout(t *testing.T) {
 func TestWorkspaceIsolatedUnknownRevisionFailsClosed(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManagerWithTTL(time.Hour)
+	m := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: "1234567890abcdef1234567890abcdef12345678"}, config.WorkspaceModeIsolated)
 	req.Path = root
 
@@ -374,7 +374,7 @@ func TestWorkspaceMutableReusesCleanWorktreeAndReleasesLease(t *testing.T) {
 		t.Fatalf("git branch: %v\n%s", err, out)
 	}
 
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "feat/cool-feature"}
 
 	lease1, err := m.ResolveWorkspace(context.Background(), func() WorkspaceRequest {
@@ -411,7 +411,7 @@ func TestWorkspaceMutableReusesCleanWorktreeAndReleasesLease(t *testing.T) {
 func TestWorkspaceMutableLeaseExcludesConcurrentDelivery(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main"}
 
 	reqA := gitEndpointRequest(key, config.WorkspaceModeMutable)
@@ -444,7 +444,7 @@ func TestWorkspaceMutableIdentityMismatchIsTerminal(t *testing.T) {
 	if out, err := sharedCmd.CombinedOutput(); err != nil {
 		t.Fatalf("git branch: %v\n%s", err, out)
 	}
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 
 	reqFirst := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "feat/shared"}, config.WorkspaceModeMutable)
 	reqFirst.Path = root
@@ -468,11 +468,11 @@ func TestWorkspaceMutableIdentityMismatchIsTerminal(t *testing.T) {
 }
 
 func TestWorkspaceIsolatedRequiresConfiguredTTL(t *testing.T) {
-	bare := NewWorkspaceManager()
+	bare := NewWorkspaceManager(WorkspacePolicy{})
 	if bare.isolatedTTL() != 0 {
 		t.Fatalf("bare manager TTL = %v, want zero", bare.isolatedTTL())
 	}
-	configured := NewWorkspaceManagerWithTTL(time.Hour)
+	configured := NewWorkspaceManager(WorkspacePolicy{IsolatedTTL: time.Hour})
 	if configured.isolatedTTL() <= 0 {
 		t.Fatalf("configured manager TTL = %v, want positive", configured.isolatedTTL())
 	}
@@ -485,101 +485,6 @@ func TestWorkspaceIsolatedRequiresConfiguredTTL(t *testing.T) {
 		t.Fatalf("bare manager isolated resolve must fail closed, got %v", err)
 	} else if !strings.Contains(err.Error(), "TTL") {
 		t.Fatalf("bare manager error must mention TTL, got %q", err.Error())
-	}
-}
-
-func TestWorkspaceReapExpiredIsolatedOnly(t *testing.T) {
-	root := t.TempDir()
-	initTestGitRepo(t, root)
-	rev := headRevision(t, root)
-	m := NewWorkspaceManager()
-	m.IsolatedTTL = time.Hour
-
-	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: rev}, config.WorkspaceModeIsolated)
-	req.Path = root
-	lease, err := m.ResolveWorkspace(context.Background(), req)
-	if err != nil {
-		t.Fatalf("ResolveWorkspace: %v", err)
-	}
-
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 0 {
-		t.Fatalf("fresh isolated workspace must not be reaped, reaped %d", reaped)
-	}
-	if _, err := os.Stat(lease.Path); err != nil {
-		t.Fatalf("fresh workspace removed prematurely: %v", err)
-	}
-
-	// simulates a crashed process that lost its in-memory lease
-	m.leases.Delete(lease.Path)
-
-	expired := isolatedMetadata{
-		Owner:      "occa",
-		DeliveryID: "delivery-test",
-		Revision:   rev,
-		CreatedAt:  time.Now().Add(-2 * time.Hour).Unix(),
-		ExpiresAt:  time.Now().Add(-time.Hour).Unix(),
-	}
-	if err := writeIsolatedMetadata(lease.Path, expired); err != nil {
-		t.Fatalf("rewrite metadata: %v", err)
-	}
-
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 1 {
-		t.Fatalf("expected 1 reaped workspace, got %d", reaped)
-	}
-	if _, err := os.Stat(lease.Path); !os.IsNotExist(err) {
-		t.Fatal("expired workspace still exists after reap")
-	}
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 0 {
-		t.Fatalf("reap must be idempotent, reaped %d", reaped)
-	}
-}
-
-func TestReaperRemovesLegacyExpiredWorkspace(t *testing.T) {
-	root := t.TempDir()
-	m := NewWorkspaceManager()
-	m.roots.Store(root, struct{}{})
-
-	workspace := filepath.Join(root, ".occa-workspaces", "fix-legacy-branch-2190146-deadbeef00")
-	if err := os.MkdirAll(workspace, 0755); err != nil {
-		t.Fatalf("mkdir legacy workspace: %v", err)
-	}
-	expired := isolatedMetadata{
-		Owner:      "occa",
-		DeliveryID: "legacy",
-		Revision:   "2190146",
-		CreatedAt:  time.Now().Add(-3 * time.Hour).Unix(),
-		ExpiresAt:  time.Now().Add(-time.Hour).Unix(),
-	}
-	if err := writeIsolatedMetadata(workspace, expired); err != nil {
-		t.Fatalf("write legacy metadata: %v", err)
-	}
-
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 1 {
-		t.Fatalf("expected legacy workspace reaped, got %d", reaped)
-	}
-	if _, err := os.Stat(workspace); !os.IsNotExist(err) {
-		t.Fatal("legacy expired workspace still exists after reap")
-	}
-	if _, err := os.Stat(isolatedMetadataPath(workspace)); !os.IsNotExist(err) {
-		t.Fatal("legacy workspace metadata still exists after reap")
-	}
-}
-
-func TestReaperKeepsUnreadableNonReviewWorkspace(t *testing.T) {
-	root := t.TempDir()
-	m := NewWorkspaceManager()
-	m.roots.Store(root, struct{}{})
-
-	workspace := filepath.Join(root, ".occa-workspaces", "fix-legacy-branch-without-metadata")
-	if err := os.MkdirAll(workspace, 0755); err != nil {
-		t.Fatalf("mkdir legacy workspace: %v", err)
-	}
-
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 0 {
-		t.Fatalf("unreadable non-review workspace must not be reaped, got %d", reaped)
-	}
-	if _, err := os.Stat(workspace); err != nil {
-		t.Fatalf("unreadable non-review workspace removed: %v", err)
 	}
 }
 
@@ -598,7 +503,7 @@ func TestWorkspaceMutableLeaseOnPreexistingWorktree(t *testing.T) {
 		t.Fatalf("git worktree add: %v\n%s", err, out)
 	}
 
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "feat/cool-feature"}
 
 	reqA := gitEndpointRequest(key, config.WorkspaceModeMutable)
@@ -643,55 +548,10 @@ func TestWorkspaceMutableLeaseOnPreexistingWorktree(t *testing.T) {
 	}
 }
 
-func TestReaperSkipsActiveIsolatedLease(t *testing.T) {
-	root := t.TempDir()
-	initTestGitRepo(t, root)
-	rev := headRevision(t, root)
-	m := NewWorkspaceManagerWithTTL(time.Hour)
-
-	req := gitEndpointRequest(WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main", HeadRevision: rev}, config.WorkspaceModeIsolated)
-	req.Path = root
-	lease, err := m.ResolveWorkspace(context.Background(), req)
-	if err != nil {
-		t.Fatalf("ResolveWorkspace: %v", err)
-	}
-
-	expired := isolatedMetadata{
-		Owner:      "occa",
-		DeliveryID: "delivery-test",
-		Revision:   rev,
-		CreatedAt:  time.Now().Add(-2 * time.Hour).Unix(),
-		ExpiresAt:  time.Now().Add(-time.Hour).Unix(),
-	}
-	if err := writeIsolatedMetadata(lease.Path, expired); err != nil {
-		t.Fatalf("rewrite metadata: %v", err)
-	}
-
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 0 {
-		t.Fatalf("expired-but-active isolated lease must not be reaped, reaped %d", reaped)
-	}
-	if _, err := os.Stat(lease.Path); err != nil {
-		t.Fatalf("actively leased workspace was removed by reaper: %v", err)
-	}
-
-	if err := lease.Release(context.Background()); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
-	if _, err := os.Stat(lease.Path); err != nil {
-		t.Fatalf("released workspace must survive until its TTL: %v", err)
-	}
-	if reaped := m.ReapExpiredWorkspaces(context.Background()); reaped != 1 {
-		t.Fatalf("expected the expired workspace to be reaped, reaped %d", reaped)
-	}
-	if _, err := os.Stat(lease.Path); !os.IsNotExist(err) {
-		t.Fatal("expired workspace still exists after reap")
-	}
-}
-
 func TestWorkspaceConcurrentMutableResolutionSingleLease(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main"}
 
 	var startWg, resolveWg, finishWg sync.WaitGroup

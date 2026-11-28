@@ -44,7 +44,7 @@ func TestClassifyPorcelainStatus(t *testing.T) {
 func TestScratchOnlyDirtyProceeds(t *testing.T) {
 	root := t.TempDir()
 	initTestGitRepo(t, root)
-	m := NewWorkspaceManager()
+	m := NewWorkspaceManager(WorkspacePolicy{})
 	key := WebhookExecutionKey{Repository: "testowner/myrepo", Branch: "main"}
 	req := gitEndpointRequest(key, config.WorkspaceModeMutable)
 	req.Path = root

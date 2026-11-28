@@ -24,6 +24,7 @@ var (
 	ErrRevisionMissing      = errors.New("workspace revision missing")
 	ErrWorkspaceLeased      = errors.New("workspace leased")
 	ErrWorkspaceDirty       = errors.New("workspace dirty")
+	ErrWorkspaceDiskFloor   = errors.New("workspace disk floor")
 )
 
 type WorkspacePathError struct {
@@ -58,37 +59,45 @@ type WorkspaceRequest struct {
 	Lane            string
 	PRNumber        string
 	BindingWorktree string
-	TTL             time.Duration
+	RevisionKeyed   bool
 }
 
 type WorkspaceResolver interface {
 	ResolveWorkspace(ctx context.Context, req WorkspaceRequest) (*WorkspaceLease, error)
 }
 
-func NewWorkspaceManager() *WorkspaceManager {
-	return &WorkspaceManager{
-		runner: &defaultGitRunner{},
-		Now:    time.Now,
-	}
+type WorkspacePolicy struct {
+	IsolatedTTL   time.Duration
+	ReviewTTL     time.Duration
+	KeepFailedTTL time.Duration
+	MinFreeDisk   int64
 }
 
-func NewWorkspaceManagerWithTTL(ttl time.Duration) *WorkspaceManager {
+func NewWorkspaceManager(policy WorkspacePolicy) *WorkspaceManager {
 	return &WorkspaceManager{
-		runner:      &defaultGitRunner{},
-		Now:         time.Now,
-		IsolatedTTL: ttl,
+		runner:        &defaultGitRunner{},
+		Now:           time.Now,
+		IsolatedTTL:   policy.IsolatedTTL,
+		ReviewTTL:     policy.ReviewTTL,
+		KeepFailedTTL: policy.KeepFailedTTL,
+		MinFreeDisk:   policy.MinFreeDisk,
 	}
 }
 
 type WorkspaceManager struct {
-	runner       gitRunner
-	leases       sync.Map
-	roots        sync.Map
-	repoLocks    sync.Map
-	excluded     sync.Map
-	Now          func() time.Time
-	IsolatedTTL  time.Duration
-	FetchTimeout time.Duration
+	runner        gitRunner
+	leases        sync.Map
+	roots         sync.Map
+	repoLocks     sync.Map
+	excluded      sync.Map
+	stageRuns     stageRunLookup
+	Now           func() time.Time
+	FreeDisk      func(dir string) (int64, error)
+	IsolatedTTL   time.Duration
+	ReviewTTL     time.Duration
+	KeepFailedTTL time.Duration
+	MinFreeDisk   int64
+	FetchTimeout  time.Duration
 }
 
 type WorkspaceLease struct {
@@ -408,9 +417,9 @@ func fetchAborted(err error) bool {
 }
 
 func (m *WorkspaceManager) resolveIsolated(ctx context.Context, root string, req WorkspaceRequest) (*WorkspaceLease, error) {
-	ttl := req.TTL
-	if ttl <= 0 {
-		ttl = m.isolatedTTL()
+	ttl := m.isolatedTTL()
+	if req.RevisionKeyed && m.ReviewTTL > 0 {
+		ttl = m.ReviewTTL
 	}
 	if ttl <= 0 {
 		return nil, fmt.Errorf("%w: isolated workspace TTL is not configured", ErrWorkspaceUnavailable)
@@ -450,6 +459,9 @@ func (m *WorkspaceManager) resolveIsolated(ctx context.Context, root string, req
 	}
 	if err := m.ensureWorkspaceExcluded(ctx, root); err != nil {
 		slog.Warn("webhook: workspace exclude failed", "root", root, "error", err)
+	}
+	if err := m.checkDiskFloor(filepath.Dir(target)); err != nil {
+		return nil, err
 	}
 	if _, err := m.runner.Run(ctx, root, "worktree", "add", "--detach", target, req.Key.HeadRevision); err != nil {
 		if lease, rerr := m.reuseIsolated(ctx, root, target, req, ttl); rerr == nil && lease != nil {
@@ -754,6 +766,9 @@ func (m *WorkspaceManager) attachMutable(ctx context.Context, root string, req W
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return "", fmt.Errorf("%w: mkdir .worktree: %v", ErrWorkspaceUnavailable, err)
 	}
+	if err := m.checkDiskFloor(filepath.Dir(target)); err != nil {
+		return "", err
+	}
 
 	if hasLocal {
 		if _, err := m.runner.Run(ctx, root, "worktree", "add", target, req.Key.Branch); err != nil {
@@ -877,51 +892,6 @@ func (m *WorkspaceManager) removeIsolated(ctx context.Context, workspace string)
 	_ = os.Remove(isolatedMetadataPath(workspace))
 	slog.Info("webhook: isolated workspace removed", "workspace", workspace)
 	return nil
-}
-
-func (m *WorkspaceManager) ReapExpiredWorkspaces(ctx context.Context) int {
-	reaped := 0
-	m.roots.Range(func(key, _ any) bool {
-		root, _ := key.(string)
-		dir := filepath.Join(root, ".occa-workspaces")
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return true
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			workspace := filepath.Join(dir, entry.Name())
-			lock := m.lockFor(workspace)
-			lock.Lock()
-			meta, mErr := readIsolatedMetadata(workspace)
-			if mErr == nil {
-				if m.now().Unix() < meta.ExpiresAt {
-					lock.Unlock()
-					continue
-				}
-			} else if !strings.HasPrefix(entry.Name(), "review-") {
-				// Without a readable sidecar, only review- workspaces are
-				// known to be ours; leave anything else for an operator.
-				lock.Unlock()
-				continue
-			}
-			if _, leased := m.leases.Load(workspace); leased {
-				lock.Unlock()
-				continue
-			}
-			if rErr := m.removeIsolated(ctx, workspace); rErr != nil {
-				slog.Warn("webhook: expired isolated workspace cleanup failed", "workspace", workspace, "error", rErr)
-				lock.Unlock()
-				continue
-			}
-			lock.Unlock()
-			reaped++
-		}
-		return true
-	})
-	return reaped
 }
 
 const workspaceExcludeLine = "/.occa-workspaces/"

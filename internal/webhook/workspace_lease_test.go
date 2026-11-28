@@ -19,7 +19,7 @@ func TestRefusedUnboundRunReleasesWorkspaceLease(t *testing.T) {
 		t.Fatalf("git branch: %v\n%s", err, out)
 	}
 
-	manager := NewWorkspaceManager()
+	manager := NewWorkspaceManager(WorkspacePolicy{})
 	req := WorkspaceRequest{
 		Repository: "github.com/acme/widget",
 		Path:       root,
