@@ -161,7 +161,10 @@ type StageRepo interface {
 	CountWaitingInputs(ctx context.Context, workItemIDs []string) (map[string]int, error)
 	RecordAction(ctx context.Context, req ActionRequest) (ActionRequest, bool, error)
 	GetAction(ctx context.Context, id int64) (*ActionRequest, error)
+	GetActionByKey(ctx context.Context, key string) (*ActionRequest, error)
 	ListActions(ctx context.Context, workItemID string) ([]ActionRequest, error)
+	ListRecentActions(ctx context.Context, limit int) ([]ActionRequest, error)
+	ListRecentRuns(ctx context.Context, limit int) ([]StageRun, error)
 	SetActionResult(ctx context.Context, id int64, result, code, sentence, detail string) error
 }
 
@@ -447,6 +450,13 @@ func (r *sqliteStageRepo) ListRunning(ctx context.Context) ([]StageRun, error) {
 
 func (r *sqliteStageRepo) ListRunsByWorkspace(ctx context.Context, workspacePath string) ([]StageRun, error) {
 	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run WHERE workspace_path = ? ORDER BY id`, workspacePath)
+}
+
+func (r *sqliteStageRepo) ListRecentRuns(ctx context.Context, limit int) ([]StageRun, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return r.listRuns(ctx, `SELECT `+stageRunColumns+` FROM stage_run ORDER BY id DESC LIMIT ?`, limit)
 }
 
 func addStageRunWorkspaceIndex(_ *SQLiteStore, tx *sql.Tx) error {

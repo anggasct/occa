@@ -170,3 +170,33 @@ func TestBlockedRunKeepsTheWorktreePath(t *testing.T) {
 		t.Fatalf("runs after a path-less block = %+v %v", kept, err)
 	}
 }
+
+func TestRecentActivityQueriesOrderAndLimit(t *testing.T) {
+	s := tempStore(t)
+	repo := s.StageRepo()
+	ctx := context.Background()
+	first := inboxItem(t, repo, 21)
+	second := inboxItem(t, repo, 22)
+	if _, err := repo.StartRun(ctx, StageRunStart{WorkItemID: first, Stage: StageReview, TriggeredBy: "delivery:review/d1"}); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if _, err := repo.StartRun(ctx, StageRunStart{WorkItemID: second, Stage: StageFix, TriggeredBy: "delivery:fix/d2"}); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	for _, id := range []string{first, second} {
+		if _, _, err := repo.RecordAction(ctx, ActionRequest{WorkItemID: id, Action: "retry", Actor: "owner", IdempotencyKey: "key-" + id, Result: "accepted"}); err != nil {
+			t.Fatalf("record action %s: %v", id, err)
+		}
+	}
+	runs, err := repo.ListRecentRuns(ctx, 10)
+	if err != nil || len(runs) != 2 || runs[0].WorkItemID != second || runs[1].WorkItemID != first {
+		t.Fatalf("recent runs = %+v %v", runs, err)
+	}
+	actions, err := repo.ListRecentActions(ctx, 10)
+	if err != nil || len(actions) != 2 || actions[0].WorkItemID != second || actions[1].WorkItemID != first {
+		t.Fatalf("recent actions = %+v %v", actions, err)
+	}
+	if actions, err = repo.ListRecentActions(ctx, 1); err != nil || len(actions) != 1 || actions[0].WorkItemID != second {
+		t.Fatalf("limited actions = %+v %v", actions, err)
+	}
+}

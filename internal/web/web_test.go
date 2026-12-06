@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 )
 
 type fakeControl struct {
+	mu          sync.Mutex
 	fireOutcome webhook.ActionOutcome
 	fireErr     error
 	fireCalls   []webhook.FireActionRequest
@@ -33,27 +35,46 @@ type fakeControl struct {
 	outcome    *webhook.ActionOutcome
 	outcomeErr error
 	outcomeID  int64
+
+	activity    []webhook.ActivityEntry
+	activityErr error
+	activityLim int
 }
 
 func (f *fakeControl) FireAction(_ context.Context, actor string, req webhook.FireActionRequest) (webhook.ActionOutcome, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.fireActor = actor
 	f.fireCalls = append(f.fireCalls, req)
 	return f.fireOutcome, f.fireErr
 }
 
 func (f *fakeControl) ListInbox(_ context.Context, repo string, limit int, cursor string) ([]webhook.InboxRow, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listRepo, f.listLimit, f.listCursor = repo, limit, cursor
 	return f.inboxRows, f.inboxCursor, f.inboxErr
 }
 
 func (f *fakeControl) GetWorkItemDetail(_ context.Context, id string) (*webhook.WorkItemDetailView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.detailID = id
 	return f.detail, f.detailErr
 }
 
 func (f *fakeControl) GetActionOutcome(_ context.Context, id int64) (*webhook.ActionOutcome, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.outcomeID = id
 	return f.outcome, f.outcomeErr
+}
+
+func (f *fakeControl) ListActivity(_ context.Context, limit int) ([]webhook.ActivityEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.activityLim = limit
+	return f.activity, f.activityErr
 }
 
 func newTestServer(fc *fakeControl) *Server {
@@ -161,4 +182,16 @@ func TestStartFailsOnBadBind(t *testing.T) {
 	if err := s.Start(context.Background()); err == nil {
 		t.Fatal("expected listen error")
 	}
+}
+
+func (f *fakeControl) setInboxRows(rows []webhook.InboxRow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inboxRows = rows
+}
+
+func (f *fakeControl) fireCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.fireCalls)
 }

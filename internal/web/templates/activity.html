@@ -1,0 +1,8 @@
+{{define "activity"}}{{template "head" .}}
+<h1>Activity</h1>
+<div class="panel activity">
+{{range .Activity}}
+<div class="event"><div><strong>{{.WorkItemID}}</strong> · {{if eq .Kind "action"}}{{.Action}} by {{.Actor}}{{else}}{{.Stage}}{{end}} <span class="{{.State | stateClass}}">{{.State}}</span></div><div class="meta"><span>{{.At | timestamp}}</span>{{if .Sentence}}<span>{{.Sentence}}</span>{{end}}</div></div>
+{{else}}<div class="empty">No activity yet</div>{{end}}
+</div>
+{{template "foot" .}}{{end}}
